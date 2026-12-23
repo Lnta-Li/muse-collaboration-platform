@@ -1,0 +1,236 @@
+const {app,BrowserWindow,WebContentsView,ipcMain,dialog}=require('electron')
+const {nativeTheme,safeStorage,powerMonitor,nativeImage}=require('electron')
+const {Vault,credentials}=require('./vault.cjs')
+const {signIn}=require('./signin.cjs')
+const fs=require('node:fs'),path=require('node:path')
+const {pathToFileURL}=require('node:url')
+const test=process.argv.includes('--ui-test')
+const home=test?process.env.LAB_HOME:path.join(process.env.LOCALAPPDATA,'MuseCollaborationLab','v1')
+if(test && !fs.existsSync(path.join(home,'.isolated-test')))throw Error('Test profile required')
+fs.mkdirSync(home,{recursive:true})
+app.setPath('userData',home)
+app.setPath('sessionData',home)
+app.setAppLogsPath(path.join(home,'logs'))
+app.enableSandbox()
+if(!app.requestSingleInstanceLock()){app.quit();return}
+const url=pathToFileURL(path.join(__dirname,'workspace.html')).href
+const {Accounts}=require('./accounts.cjs')
+const {prefs,restrict,isMuse}=require('./sessions.cjs')
+const {read,portrait}=require('./reader.cjs')
+const {video,result,remaining,exhausted}=require('./quota.cjs')
+const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
+const members=new Map(),views=new Map(),sources=new Map()
+let db,win,active,closing=false,vault,signing=false
+const loginFixture=test?pathToFileURL(path.join(__dirname,'login-test.html')).href:null
+const safe={sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
+function notify(id,state){
+ if(win&&!win.isDestroyed())win.webContents.send('workspace',id,state)
+}
+function snapshot(m){
+ const {video:v,...info}=m.snapshot
+ const {seen,...publicVideo}=v||{}
+ return {...info,video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:m.avatar}
+}
+function update(m,q,avatar){
+ if(closing||m.hidden)return
+ if(db.save(m,q,avatar))notify(m.id,{snapshot:snapshot(m)})
+}
+const runner=queue(async(id,job)=>{
+ const m=members.get(id)
+ if(!m||m.hidden||closing)return
+ const before=m.snapshot
+ const needName=!before.name||before.state==='需登录'||Date.now()-before.nameAt>=6*HOUR
+ let data={}
+ const wc=views.get(id)?.webContents
+ if(!job.quota&&wc&&isMuse(wc)){
+   data=await portrait(wc,false,true).catch(()=>({}))
+ }
+ if(job.quota||!data.avatar||needName)
+   data=await read(m.partition,test?pathToFileURL(path.join(__dirname,'settings-test.html')).href:null,{...job,needName})
+ if(closing||m.hidden)return
+ const {name,avatar,moving,...fields}=data
+ const old=m.snapshot,now=Date.now()
+ const changed=old.name&&name&&old.name!==name
+ const previous=changed?{}:old
+ const q={...previous,...fields}
+ if(name){q.name=name;q.nameSource='profile';q.nameAt=now}
+ if(job.quota){
+   q.checked=now
+   q.failures=data.at?0:(previous.failures||0)+1
+   if(data.at){
+     for(const k of ['week','bonus'])if(data[k]!=null)q[k+'At']=data.at
+     if(data.week==null&&previous.week!=null){q.week=previous.week;q.reset=previous.reset;q.weekAt=previous.weekAt||previous.at}
+     if(data.bonus==null&&previous.bonus!=null){q.bonus=previous.bonus;q.balance=previous.balance;q.bonusReset=previous.bonusReset;q.bonusAt=previous.bonusAt||previous.at}
+   }
+ }
+ if(job.identity){
+   q.avatarChecked=now
+   q.avatarFailures=avatar?0:(previous.avatarFailures||0)+1
+ }
+ let next=avatar||(!changed?m.avatar:null)
+ if(moving&&next&&m.avatar&&!changed&&next!==m.avatar){
+   const pixels=s=>nativeImage.createFromDataURL(s).resize({width:12,height:12}).toBitmap()
+   const a=pixels(next),b=pixels(m.avatar)
+   const difference=a.reduce((sum,v,i)=>sum+Math.abs(v-b[i]),0)/a.length
+   if(difference<10)next=m.avatar
+ }
+ update(m,q,next)
+},notify)
+function request(m,reason){
+ if(!m||m.hidden||closing)return
+ runner.push(m.id,{...due(m,Date.now(),reason),login:reason==='login'})
+}
+function schedule(){
+ for(const m of members.values())request(m,'timer')
+}
+function attach(m,wc){
+ let ready=false
+ const id=m.id
+ sources.set(wc.id,{m,login:()=>{
+   if(ready)return
+   ready=true
+   if(!test&&(!m.snapshot.at||m.snapshot.state==='需登录'||!m.avatar))request(m,'login')
+ }})
+ wc.on('did-start-navigation',e=>{if(e.isMainFrame&&!e.isSameDocument)ready=false})
+ wc.once('destroyed',()=>sources.delete(wc.id))
+}
+ipcMain.on('muse-signal',(e,type,value)=>{
+ if(closing||e.senderFrame!==e.sender.mainFrame||(!test&&!isMuse(e.sender)))return
+ const source=sources.get(e.sender.id)
+ if(!source||source.m.hidden)return
+ const {m}=source,q=m.snapshot,now=Date.now()
+ try{
+   if(type==='ready')source.login()
+   if(['activity','complete','result'].includes(type)){
+     db.activity(m,now)
+     if(!test)request(m,type==='activity'?'timer':'complete')
+   }
+   if(type==='warning'&&typeof value==='string'&&exhausted(value)&&!q.video?.start)
+     update(m,{...q,video:video(q.video,'auto',now)})
+   if(type==='result'){
+     const v=result(q.video,{id:value.id,seconds:value.seconds,source:'generated',state:'completed',live:true,time:now},now)
+     if(v!==q.video)update(m,{...q,video:v})
+   }
+ }catch{notify(m.id,{error:'观测未保存'})}
+})
+function shortcut(e,k){
+ if(k.type!=='keyDown')return
+ const code=k.code
+ if(k.control&&k.shift&&code==='KeyA'){e.preventDefault();notify('',{focus:'center'})}
+ else if(k.control&&code==='Tab'){e.preventDefault();notify('',{focus:k.shift?'prev':'next'})}
+ else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();notify('',{focus:'reload'})}
+}
+function fit(){
+  if(!active)return
+  const [width,height]=win.getContentSize()
+  active.setBounds({x:0,y:42,width,height:Math.max(0,height-42)})
+}
+function hide(){
+  if(active&&!win.isDestroyed())win.contentView.removeChildView(active)
+  active=null
+}
+
+function closeView(id){
+ const v=views.get(id)
+ if(!v)return
+ if(v===active)hide()
+ views.delete(id)
+ if(!v.webContents.isDestroyed())v.webContents.close()
+}
+function select(m,login=false){
+ const id=m.id
+ hide()
+ if(!views.has(id)){
+   const v=new WebContentsView({webPreferences:{...prefs(m.partition),preload:path.join(__dirname,'observe.cjs')}})
+   views.set(id,v)
+   const wc=v.webContents
+   attach(m,wc)
+   restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}))
+   wc.on('before-input-event',shortcut)
+   wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
+   wc.on('render-process-gone',()=>notify(id,{error:'页面已停止 · 请刷新'}))
+   wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):'https://muse.ai/').catch(()=>{})
+ }
+ active=views.get(id)
+ win.contentView.addChildView(active)
+ fit()
+ active.webContents.focus()
+}
+function model(){
+ const list=[...members.values()]
+ return {members:list.map(({id,code,alias,main,hidden})=>({id,code,alias,main,hidden})),
+ snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids()}
+}
+async function handle(d){
+ if(d.op==='accounts')return model()
+ if(d.op==='vault')return vault.state()
+ if(d.op==='lock'){vault.lock();return vault.state()}
+ if(d.op==='unlock'){await vault.unlock(d.master,d.create===true);return vault.state()}
+ if(d.op==='add'){
+   const m=db.add(d.alias)
+   members.set(m.id,m)
+   return m.id
+ }
+ if(d.op==='center'){hide();return true}
+ if(d.op==='reload'){active?.webContents.reload();return true}
+ if(d.op==='refresh'){
+   for(const m of members.values())if(!d.id||d.id===m.id)request(m,'manual')
+   return true
+ }
+ const m=members.get(d.id)
+ if(!m||m.hidden&&!['restore','forget'].includes(d.op))throw Error()
+ switch(d.op){
+   case 'store':vault.save(m.id,d);return vault.state()
+   case 'forget':vault.remove(m.id);return vault.state()
+   case 'signin':{
+     if(signing)throw Error()
+     const saved=!!d.saved
+     const c=saved?vault.use(m.id):credentials(d.login,d.password)
+     delete d.password
+     delete d.login
+     select(m,true)
+     const view=active
+     if(test&&view.webContents.getURL()!==loginFixture)await view.webContents.loadURL(loginFixture)
+     signing=true
+     signIn(view.webContents,c,()=>active===view&&!closing&&(!saved||!!vault.key),loginFixture)
+       .then(status=>notify(m.id,{login:status})).finally(()=>{signing=false})
+     return true
+   }
+   case 'select': select(m);break
+   case 'close': if(m.main)throw Error();closeView(m.id);break
+   case 'archive':db.hide(m,true);runner.drop(m.id);closeView(m.id);break
+   case 'restore':db.hide(m,false);if(!test)request(m,'timer');break
+   case 'rename':db.rename(m,d.alias);break
+   case 'video':update(m,{...m.snapshot,video:video(m.snapshot.video,d.action,d.at)});break
+   default:throw Error()
+ }
+ return true
+}
+const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#eef0fa'}:{color:'#fcfcfc',symbolColor:'#33374b'}
+app.on('second-instance',()=>{if(win){win.restore();win.focus()}})
+app.whenReady().then(async()=>{
+ vault=new Vault(home,safeStorage)
+ vault.onLock=()=>notify('',{locked:true})
+ const lock=()=>{vault.lock();vault.onLock()}
+ powerMonitor.on('lock-screen',lock)
+ powerMonitor.on('suspend',lock)
+ db=new Accounts(home)
+ for(const m of db.list())members.set(m.id,m)
+ win=new BrowserWindow({width:1360,height:900,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',
+    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs')}})
+ nativeTheme.on('updated',()=>{if(!closing)win.setTitleBarOverlay(colors())})
+ win.removeMenu()
+ win.on('resize',fit)
+ win.webContents.on('before-input-event',shortcut)
+ win.on('close',()=>{closing=true;runner.stop();vault.lock()})
+ win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+ win.webContents.on('will-navigate',e=>e.preventDefault())
+ win.on('closed',()=>{for(const id of views.keys())closeView(id);db.close();app.quit()})
+ ipcMain.handle('desk',async(e,d)=>{
+   if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame||e.senderFrame.url!==url)throw Error()
+   try{return await handle(d)}catch{return {error:true}}
+ })
+ await win.loadURL(url)
+ if(!test){setTimeout(schedule,3000);setInterval(schedule,60000)}
+}).catch(()=>{dialog.showErrorBox('协作工作台','启动失败。请检查账号库和本地环境，原始数据已保留。');app.quit()})
+app.on('window-all-closed',()=>app.quit())

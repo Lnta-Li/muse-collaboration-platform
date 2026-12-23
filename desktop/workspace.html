@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>Muse 协作工作台</title>
+<link rel="stylesheet" href="workspace.css">
+</head>
+<body>
+<header>
+<button id="center" aria-label="协作中心" title="协作中心 · Ctrl+Shift+A">
+<svg viewBox="0 0 28 28" width="24" height="24" fill="currentColor"><rect x="2" y="3" width="10" height="10" rx="3"/><rect x="2" y="16" width="10" height="10" rx="3"/><rect x="15" y="16" width="10" height="10" rx="3"/><path d="M20 0Q21 6 27.5 7Q21 8 20 14Q19 8 12.5 7Q19 6 20 0Z" fill="#9975ff"/></svg>
+</button>
+<nav aria-label="已打开的账号"></nav>
+<button id="add" title="添加账号" aria-label="添加账号"></button><span id="loginStatus" role="status"></span><div class="drag"></div>
+
+</header>
+<main hidden><section>
+<div class="heading"><h1>账号</h1><span id="total"></span><span id="sync" role="status"></span><button id="restore" hidden>已移除</button><button id="settings" class="iconBtn" title="设置 · 安全密码箱" aria-label="设置"></button><button id="reload" class="iconBtn" title="刷新全部额度" aria-label="刷新额度"></button><button id="create" class="primary">添加账号</button></div>
+<div id="grid"></div>
+</section></main>
+<dialog aria-labelledby="caption"><form autocomplete="off"><div id="fields"></div>
+<div class="actions"><button id="cancel" type="button">取消</button><button id="ok" type="submit" class="primary">保存</button></div></form></dialog>
+<div id="notice" role="status"></div>
+<script src="workspace.js"></script><script src="settings.js"></script></body></html>

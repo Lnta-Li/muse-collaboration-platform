@@ -1,0 +1,3 @@
+<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; form-action 'none'">
+<form method="post"><input autocomplete="username"><input type="password" autocomplete="current-password"><button>登录</button></form>
+<script>document.querySelector('form').onsubmit=e=>{e.preventDefault();const fields=e.target.elements;document.title=fields[0].value.endsWith('@example.invalid')&&fields[1].value.length>=12?'fixture-ok':'fixture-failed'; e.target.reset()}</script>

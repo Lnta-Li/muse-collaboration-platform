@@ -1,0 +1,16 @@
+*.sqlite3*
+__pycache__/
+.npm-cache/
+desktop/node_modules/
+desktop/.cache/
+desktop/tmp*/
+desktop/archive/
+验收/
+
+vault-v1.bin*
+*.vault
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db
