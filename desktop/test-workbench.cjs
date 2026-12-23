@@ -29,9 +29,11 @@ async function round(reopen){
    return child.getBounds().y===42&&decodeURIComponent(child.webContents.getURL()).includes('workspace '+id+'</p>')
  },id))
  await p.locator('nav .chosen').waitFor()
- await view('MAIN')
+ // 重开恢复上次状态：第一轮结尾打开 3 标签并激活新账号 D
+ if(reopen)assert.equal(await p.locator('nav .tab').count(),3)
+ await view(reopen?'D':'MAIN')
  assert(await electron.evaluate(async({BrowserWindow,session},again)=>{
-   const a=BrowserWindow.getAllWindows()[0].contentView.children[0].webContents.session
+   const a=session.fromPartition('persist:workspace-main')
    const b=session.fromPartition('persist:workspace-b')
    const url='https://example.invalid/',name='testPartitionMarker'
    if(!again){

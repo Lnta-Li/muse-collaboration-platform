@@ -22,6 +22,34 @@ const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
 const members=new Map(),views=new Map(),sources=new Map()
 let db,win,active,activeId=null,closing=false,vault,signing=false
+// 上次关闭状态：打开的标签及顺序、激活标签、协作中心模式、各标签页面、窗口位置
+const stateFile=path.join(home,'ui-state.json')
+let ui={opened:[],activeId:null,mode:false,urls:{},window:null}
+try{
+ const saved=JSON.parse(fs.readFileSync(stateFile,'utf8'))
+ if(saved&&typeof saved==='object')ui={...ui,...saved,
+  opened:Array.isArray(saved.opened)?saved.opened.filter(id=>typeof id==='string'):[],
+  urls:saved.urls&&typeof saved.urls==='object'?saved.urls:{}}
+}catch{}
+let uiTimer=null
+function saveUi(now=false){
+ const write=()=>{uiTimer=null;try{
+   const tmp=stateFile+'.tmp'
+   fs.writeFileSync(tmp,JSON.stringify(ui))
+   fs.renameSync(tmp,stateFile)
+ }catch{}}
+ if(now){clearTimeout(uiTimer);write();return}
+ if(!uiTimer)uiTimer=setTimeout(write,400)
+}
+const museUrl=u=>{try{const x=new URL(u);return x.protocol==='https:'&&x.hostname==='muse.ai'?x.href:null}catch{return null}}
+function captureUi(){
+ for(const [id,v] of views){
+   if(v.webContents.isDestroyed())continue
+   const u=museUrl(v.webContents.getURL())
+   if(u)ui.urls[id]=u
+ }
+ if(win&&!win.isDestroyed())ui.window={...win.getBounds(),maximized:win.isMaximized()}
+}
 const titleCounts=new Set()
 const loginFixture=test?pathToFileURL(path.join(__dirname,'login-test.html')).href:null
 const safe={sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
@@ -262,6 +290,7 @@ function hide(){
 
 function closeView(id){
  const v=views.get(id)
+ if(!closing){ui.opened=ui.opened.filter(x=>x!==id);saveUi()}
  if(!v)return
  if(v===active)hide()
  views.delete(id)
@@ -285,9 +314,15 @@ function select(m,login=false){
    })
    wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
    wc.on('render-process-gone',()=>notify(id,{error:'页面已停止 · 请刷新'}))
-   wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):'https://muse.ai/').catch(()=>{})
+   const remember=(_e,u)=>{const x=museUrl(u);if(x&&ui.urls[id]!==x){ui.urls[id]=x;saveUi()}}
+   wc.on('did-navigate',remember)
+   wc.on('did-navigate-in-page',remember)
+   wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):(museUrl(ui.urls[id])||'https://muse.ai/')).catch(()=>{})
  }
  active=views.get(id);activeId=id
+ ui.activeId=id;ui.mode=false
+ if(!ui.opened.includes(id))ui.opened.push(id)
+ saveUi()
  notify(id,{unread:0})
  win.contentView.addChildView(active)
  fit()
@@ -295,8 +330,10 @@ function select(m,login=false){
 }
 function model(){
  const list=[...members.values()]
+ const opened=ui.opened.filter(id=>{const m=members.get(id);return m&&!m.hidden})
  return {members:list.map(({id,code,alias,main,hidden})=>({id,code,alias,main,hidden})),
- snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids()}
+ snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids(),
+ ui:{opened,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
 }
 async function handle(d){
  if(d.op==='accounts')return model()
@@ -306,7 +343,16 @@ async function handle(d){
    members.set(m.id,m)
    return m.id
  }
- if(d.op==='center'){hide();return true}
+ if(d.op==='ui'){
+   const opened=Array.isArray(d.opened)?[...new Set(d.opened)].filter(id=>{const m=members.get(id);return m&&!m.hidden}):[]
+   ui.opened=opened
+   if(opened.includes(d.activeId))ui.activeId=d.activeId
+   ui.mode=!!d.mode
+   for(const id of Object.keys(ui.urls))if(!members.has(id))delete ui.urls[id]
+   saveUi()
+   return true
+ }
+ if(d.op==='center'){hide();ui.mode=true;saveUi();return true}
  if(d.op==='reload'){active?.webContents.reload();return true}
  if(d.op==='refresh'){
    for(const m of members.values())if(!d.id||d.id===m.id)request(m,'manual')
@@ -347,14 +393,21 @@ app.whenReady().then(async()=>{
  vault=new Vault(home,safeStorage)
  db=new Accounts(home)
  for(const m of db.list())members.set(m.id,m)
- win=new BrowserWindow({width:1360,height:900,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
+ const wb=ui.window&&[ui.window.x,ui.window.y,ui.window.width,ui.window.height].every(Number.isFinite)
+   ?{x:Math.round(ui.window.x),y:Math.round(ui.window.y),width:Math.max(580,Math.round(ui.window.width)),height:Math.max(530,Math.round(ui.window.height))}:{}
+ win=new BrowserWindow({width:1360,height:900,...wb,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
     webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs')}})
+ if(ui.window?.maximized)win.maximize()
  nativeTheme.on('updated',()=>{if(!closing)win.setTitleBarOverlay(colors())})
  win.removeMenu()
- win.on('resize',fit)
+ win.on('resize',()=>{fit();captureUi();saveUi()})
+ win.on('move',()=>{captureUi();saveUi()})
+ win.on('maximize',()=>{captureUi();saveUi()})
+ win.on('unmaximize',()=>{captureUi();saveUi()})
+ captureUi();saveUi()
  win.webContents.on('before-input-event',shortcut)
  attachContextMenu(win.webContents)
- win.on('close',()=>{closing=true;runner.stop()})
+ win.on('close',()=>{captureUi();saveUi(true);closing=true;runner.stop()})
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
  win.on('closed',()=>{for(const id of views.keys())closeView(id);db.close();app.quit()})

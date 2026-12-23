@@ -11,8 +11,16 @@ const icons={
  close:'M6 6l12 12M18 6 6 18'
 }
 
-let model,selected,mode=false,busy=false,timer
+let model,selected,mode=false,busy=false,timer,lastUi=''
 const opened=new Set(),loading=new Set(),cards=new Map(),tabs=new Map(),unread=new Map()
+function syncState(){
+ if(!model||!selected)return
+ const payload={op:'ui',opened:[...opened],activeId:selected,mode}
+ const key=JSON.stringify(payload)
+ if(key===lastUi)return
+ lastUi=key
+ desk.command(payload).catch(()=>{lastUi=''})
+}
 function node(p,tag,t='',cls=''){
   const n=document.createElement(tag);n.className=cls;n.textContent=t;p.append(n);return n
 }
@@ -99,6 +107,7 @@ function drawTabs(){
  $('#add').hidden=mode
  $('#center').title=mode?'返回工作区 · Esc':'协作中心 · Ctrl+Shift+A'
  $('#reload').title=mode?'刷新全部额度':'刷新当前页面 · F5'
+ syncState()
 }
 nav.onwheel=e=>{if(e.deltaY){e.preventDefault();nav.scrollLeft+=e.deltaY}}
 async function show(id,auth){
@@ -222,7 +231,16 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&mode&&!$('dialog').
 setInterval(()=>{if(model&&mode)render()},60000)
 run(async()=>{
  model=await call('accounts')
- selected=mainId()
- for(const m of list().slice(0,2))opened.add(m.id)
+ const saved=model.ui||{}
+ const restored=(saved.opened||[]).filter(id=>member(id)&&!member(id).hidden)
+ if(restored.length){
+   for(const id of restored)opened.add(id)
+   if(!opened.has(mainId()))opened.add(mainId())
+   selected=opened.has(saved.activeId)?saved.activeId:mainId()
+   if(saved.mode){await center();return}
+ }else{
+   selected=mainId()
+   for(const m of list().slice(0,2))opened.add(m.id)
+ }
  await show(selected)
 })
