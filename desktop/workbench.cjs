@@ -352,7 +352,7 @@ app.whenReady().then(async()=>{
  powerMonitor.on('suspend',lock)
  db=new Accounts(home)
  for(const m of db.list())members.set(m.id,m)
- win=new BrowserWindow({width:1360,height:900,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',
+ win=new BrowserWindow({width:1360,height:900,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
     webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs')}})
  nativeTheme.on('updated',()=>{if(!closing)win.setTitleBarOverlay(colors())})
  win.removeMenu()

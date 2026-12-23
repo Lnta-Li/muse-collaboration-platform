@@ -1,4 +1,4 @@
-﻿# 多AI协作平台 免安装发行版打包脚本
+# 多AI协作平台 免安装发行版打包脚本
 # 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.3]
 param([string]$Version = 'V1.3')
 $ErrorActionPreference = 'Stop'
@@ -42,6 +42,7 @@ foreach ($f in $files) {
   if (-not (Test-Path $src)) { throw "缺运行必需文件: $src" }
   Copy-Item -LiteralPath $src -Destination $app -Force
 }
+Copy-Item -LiteralPath (Join-Path $desktop 'assets') -Destination $app -Recurse -Force
 # package.json: 入口指向 workbench.cjs
 $pkg = [ordered]@{
   name = 'muse-collaboration-workbench'
