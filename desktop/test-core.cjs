@@ -65,6 +65,7 @@ async function suite(home){
  for(const patch of [{live:false},{seconds:NaN},{time:now-1000},{state:'failed'},{source:'upload'},{id:''}])assert.equal(result(v,{...evt,...patch}),v)
  v=result(v,evt)
  assert.equal(remaining(v),null)
+let nv=result(null,evt);assert.equal(nv.confirmed,now);assert.equal(nv.seconds,evt.seconds);assert.equal(remaining(nv),null)
  assert.equal(result(v,evt),v)
  for(let i=1;i<4;i++)v=result(v,{...evt,id:'first'+i})
  v=video(v,'auto',now+100,now+100)

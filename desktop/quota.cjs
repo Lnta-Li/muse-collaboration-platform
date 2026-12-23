@@ -43,7 +43,7 @@ function result(old,event,now=Date.now()){
   const hash=require('node:crypto').createHash('sha256').update(event.id).digest('hex')
   const seen=old?.seen||[]
   if(seen.includes(hash)||event.time<(old?.cycle||old?.confirmed||0)||old?.start)return old
-  return {...old,seen:[...seen,hash],seconds:(old?.seconds||0)+event.seconds,last:event.time}
+  return {...old,...(old?.cycle?{}:{confirmed:event.time}),seen:[...seen,hash],seconds:(old?.seconds||0)+event.seconds,last:event.time}
 }
 function remaining(v,now=Date.now()){
   if(v?.start)return now>=v.due?null:0

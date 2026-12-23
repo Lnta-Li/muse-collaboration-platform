@@ -130,7 +130,7 @@ function metric(box,label,cls,id){
  return (percent,source,detail,stale=false)=>{
    const known=Number.isFinite(percent)
    hint.textContent=source
-   num.textContent=known?percent+'%':'未知'
+   num.textContent=known?percent+'%':typeof percent==='string'?percent:'未知'
    area.classList.toggle('low',known&&percent<=15)
    track.classList.toggle('unknown',!known)
    if(known)track.setAttribute('aria-valuenow',percent)
@@ -169,9 +169,10 @@ function buildCard(id){
    const expired=v.due&&now>=v.due||v.cycle&&now>=v.cycle+604800000
    const pct=expired?null:v.percent
    const due=v.due||v.cycle&&v.cycle+604800000
-   const origin=pct===0?(v.source==='auto'?'提示耗尽':'手动耗尽'):pct===100?'已确认剩余':pct!=null?'估算剩余':''
-   const info=expired?'到期待核实':v.start?'已耗尽':v.seconds?'观测 '+Math.round(v.seconds)+' 秒'+(!v.capacity?' · 待校准':''):v.confirmed?'可用，余量未知':''
-   film(pct,origin,'重置 · '+(due?'预计 '+stamp(due):'未知')+(info?'   /   '+info:''),!!expired)
+   const usable=!expired&&!v.start&&(v.seconds>0||v.confirmed&&now<v.confirmed+604800000||s.state==='已登录'&&Number.isFinite(s.week))
+   const origin=pct===0?(v.source==='auto'?'提示耗尽':'手动耗尽'):pct===100?'已确认剩余':pct!=null?'估算剩余':usable?'未校准':''
+   const info=expired?'到期待核实':v.start?'已耗尽':v.seconds?'观测 '+Math.round(v.seconds)+' 秒'+(!v.capacity?' · 待校准':''):v.confirmed?'生成成功确认可用，余量未知':usable?'未观测到耗尽，生成或耗尽后自动校准':''
+   film(pct!=null?pct:usable?'可用':null,origin,'重置 · '+(due?'预计 '+stamp(due):'未知')+(info?'   /   '+info:''),!!expired)
    time.textContent=s.at?(stale?'上次 ':'更新 ')+stamp(s.at):'尚无读数'
    refresh.disabled=loading.has(id)
  }}
