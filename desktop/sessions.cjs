@@ -3,24 +3,29 @@ const {session,dialog,shell,app,BrowserWindow}=require('electron')
 const path=require('node:path'),fs=require('node:fs')
 const origins=['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://www.facebook.com','https://www.instagram.com','https://auth.meta.com']
 const stores=new Map()
+const registered=new WeakSet() // 每个 session 只挂一次 will-download
+const handled=new WeakSet() // 同一个下载项只处理一次
 function downloadDir(){for(const k of ['downloads','documents','home']){try{const d=app.getPath(k);if(d&&fs.existsSync(d))return d}catch{}}return app.getPath('home')}
 function onDownload(_e,item,wc){
+  if(handled.has(item))return
+  handled.add(item)
   const win=(wc&&!wc.isDestroyed()&&BrowserWindow.fromWebContents(wc))||BrowserWindow.getFocusedWindow()||BrowserWindow.getAllWindows()[0]
   const name=item.getFilename()||'download'
   const opts={title:'保存文件',defaultPath:path.join(downloadDir(),name)}
-  const show=win&&!win.isDestroyed()?dialog.showSaveDialog(win,opts):dialog.showSaveDialog(opts)
-  show.then(r=>{
-    if(r.canceled||!r.filePath){item.cancel();return}
-    item.setSavePath(r.filePath)
-    item.once('done',(_ev,state)=>{
-      const parent=win&&!win.isDestroyed()?win:undefined
-      if(state==='completed'){
-        dialog.showMessageBox(parent,{type:'info',title:'下载完成',message:'已保存到：'+r.filePath,buttons:['打开所在文件夹','确定'],defaultId:1,cancelId:1}).then(x=>{if(x.response===0)shell.showItemInFolder(r.filePath)}).catch(()=>{})
-      }else if(state!=='cancelled'){
-        dialog.showMessageBox(parent,{type:'error',title:'下载失败',message:'保存失败（'+state+'）：'+name,buttons:['确定']}).catch(()=>{})
-      }
-    })
-  }).catch(()=>{try{item.cancel()}catch{}})
+  // 必须同步拿到路径并 setSavePath:异步弹框时回调已返回、路径未定,
+  // Electron 会按默认流程再弹一个保存框,表现为一次下载弹两次窗
+  let filePath
+  try{filePath=win&&!win.isDestroyed()?dialog.showSaveDialogSync(win,opts):dialog.showSaveDialogSync(opts)}catch{filePath=undefined}
+  if(!filePath){item.cancel();return}
+  item.setSavePath(filePath)
+  item.once('done',(_ev,state)=>{
+    const parent=win&&!win.isDestroyed()?win:undefined
+    if(state==='completed'){
+      dialog.showMessageBox(parent,{type:'info',title:'下载完成',message:'已保存到：'+filePath,buttons:['打开所在文件夹','确定'],defaultId:1,cancelId:1}).then(x=>{if(x.response===0)shell.showItemInFolder(filePath)}).catch(()=>{})
+    }else if(state!=='cancelled'){
+      dialog.showMessageBox(parent,{type:'error',title:'下载失败',message:'保存失败（'+state+'）：'+name,buttons:['确定']}).catch(()=>{})
+    }
+  })
 }
 function prefs(id){
   if(!stores.has(id)){
@@ -29,7 +34,7 @@ function prefs(id){
     s.setUserAgent(s.getUserAgent().replace(/\sElectron\/[\d.]+/,'').replace(/\s[^\s/]+\/[\d.]+(?=\sChrome\/)/,''))
     s.setPermissionRequestHandler((_w,_p,done)=>done(false))
     s.setPermissionCheckHandler(()=>false)
-    s.on('will-download',onDownload)
+    if(!registered.has(s)){s.on('will-download',onDownload);registered.add(s)}
     stores.set(id,s)
   }
   return {session:stores.get(id),sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
@@ -50,6 +55,7 @@ function restrict(wc,blocked,reader=false){
 function isMuse(wc){
   return !wc.isDestroyed()&&/^https:\/\/(www\.)?muse\.ai\//.test(wc.getURL())
 }
+
 
 
 module.exports={prefs,restrict,isMuse}
