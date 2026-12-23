@@ -1,4 +1,4 @@
-const {app,BrowserWindow,WebContentsView,ipcMain,dialog}=require('electron')
+const {app,BrowserWindow,WebContentsView,ipcMain,dialog,Menu,clipboard,shell}=require('electron')
 const {nativeTheme,safeStorage,powerMonitor,nativeImage}=require('electron')
 const {Vault,credentials}=require('./vault.cjs')
 const {signIn}=require('./signin.cjs')
@@ -120,6 +120,72 @@ function shortcut(e,k){
  else if(k.control&&code==='Tab'){e.preventDefault();notify('',{focus:k.shift?'prev':'next'})}
  else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();notify('',{focus:'reload'})}
 }
+async function saveImage(wc,srcURL){
+ try{
+  let buf,ext='png'
+  if(srcURL.startsWith('data:')){
+    const m=srcURL.match(/^data:image\/([\w.+-]+)[;,]/)
+    if(m)ext=m[1]==='jpeg'?'jpg':m[1]
+    buf=Buffer.from(srcURL.slice(srcURL.indexOf(',')+1),'base64')
+  }else{
+    const res=await wc.session.fetch(srcURL)
+    if(!res.ok)throw Error()
+    const type=res.headers.get('content-type')||''
+    const m=type.match(/image\/([\w.+-]+)/)
+    if(m)ext=m[1]==='jpeg'?'jpg':m[1].split('+')[0]
+    buf=Buffer.from(await res.arrayBuffer())
+  }
+  let name='图片.'+ext
+  try{
+    const base=decodeURIComponent(new URL(srcURL).pathname.split('/').pop()||'')
+    if(/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(base))name=base
+  }catch{}
+  const r=await dialog.showSaveDialog(win,{title:'图片另存为',defaultPath:path.join(app.getPath('pictures'),name),
+    filters:[{name:'图片',extensions:[ext]},{name:'所有文件',extensions:['*']}]})
+  if(r.canceled||!r.filePath)return
+  fs.writeFileSync(r.filePath,buf)
+ }catch{dialog.showErrorBox('图片另存为','保存失败，图片可能已失效，请刷新后重试。')}
+}
+function contextMenu(wc,p){
+ const f=p.editFlags||{},items=[]
+ const sep=()=>{if(items.length&&items[items.length-1].type!=='separator')items.push({type:'separator'})}
+ if(p.linkURL){
+   items.push({label:'在浏览器中打开链接',click:()=>{if(/^https?:\/\//i.test(p.linkURL))shell.openExternal(p.linkURL)}})
+   items.push({label:'复制链接地址',click:()=>clipboard.writeText(p.linkURL)})
+   sep()
+ }
+ if(p.mediaType==='image'&&p.srcURL){
+   items.push({label:'复制图片',click:()=>wc.copyImageAt(p.x,p.y)})
+   items.push({label:'图片另存为…',click:()=>saveImage(wc,p.srcURL)})
+   items.push({label:'复制图片地址',click:()=>clipboard.writeText(p.srcURL)})
+   sep()
+ }
+ if(p.isEditable){
+   items.push({label:'撤销',accelerator:'CmdOrCtrl+Z',enabled:!!f.canUndo,click:()=>wc.undo()})
+   items.push({label:'重做',accelerator:'CmdOrCtrl+Y',enabled:!!f.canRedo,click:()=>wc.redo()})
+   sep()
+   items.push({label:'剪切',accelerator:'CmdOrCtrl+X',enabled:!!f.canCut,click:()=>wc.cut()})
+   items.push({label:'复制',accelerator:'CmdOrCtrl+C',enabled:!!f.canCopy,click:()=>wc.copy()})
+   items.push({label:'粘贴',accelerator:'CmdOrCtrl+V',enabled:!!f.canPaste,click:()=>wc.paste()})
+   items.push({label:'删除',enabled:!!f.canDelete,click:()=>wc.delete()})
+   sep()
+   items.push({label:'全选',accelerator:'CmdOrCtrl+A',enabled:!!f.canSelectAll,click:()=>wc.selectAll()})
+ }else{
+   if(p.selectionText)items.push({label:'复制',accelerator:'CmdOrCtrl+C',click:()=>wc.copy()})
+   sep()
+   const nav=wc.navigationHistory
+   const canBack=nav?nav.canGoBack():wc.canGoBack()
+   const canFwd=nav?nav.canGoForward():wc.canGoForward()
+   items.push({label:'后退',accelerator:'Alt+Left',enabled:canBack,click:()=>nav?nav.goBack():wc.goBack()})
+   items.push({label:'前进',accelerator:'Alt+Right',enabled:canFwd,click:()=>nav?nav.goForward():wc.goForward()})
+   items.push({label:'刷新',accelerator:'CmdOrCtrl+R',click:()=>wc.reload()})
+   sep()
+   items.push({label:'全选',accelerator:'CmdOrCtrl+A',click:()=>wc.selectAll()})
+ }
+ while(items.length&&items[items.length-1].type==='separator')items.pop()
+ if(items.length)Menu.buildFromTemplate(items).popup({window:win})
+}
+function attachContextMenu(wc){wc.on('context-menu',(_e,p)=>contextMenu(wc,p))}
 function fit(){
   if(!active)return
   const [width,height]=win.getContentSize()
@@ -147,6 +213,7 @@ function select(m,login=false){
    attach(m,wc)
    restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}))
    wc.on('before-input-event',shortcut)
+   attachContextMenu(wc)
    wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
    wc.on('render-process-gone',()=>notify(id,{error:'页面已停止 · 请刷新'}))
    wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):'https://muse.ai/').catch(()=>{})
@@ -222,6 +289,7 @@ app.whenReady().then(async()=>{
  win.removeMenu()
  win.on('resize',fit)
  win.webContents.on('before-input-event',shortcut)
+ attachContextMenu(win.webContents)
  win.on('close',()=>{closing=true;runner.stop();vault.lock()})
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
