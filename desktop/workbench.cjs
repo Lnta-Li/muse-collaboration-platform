@@ -120,31 +120,46 @@ function shortcut(e,k){
  else if(k.control&&code==='Tab'){e.preventDefault();notify('',{focus:k.shift?'prev':'next'})}
  else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();notify('',{focus:'reload'})}
 }
+async function pageFetchImage(wc,srcURL){
+ const r=await wc.executeJavaScript('fetch('+JSON.stringify(srcURL)+',{credentials:"include"}).then(async r=>{if(!r.ok)throw Error("HTTP "+r.status);const b=await r.arrayBuffer();let s="";const u=new Uint8Array(b);for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return{type:r.headers.get("content-type")||"",b64:btoa(s)}})')
+ const m=(r.type||'').match(/image\/([\w.+-]+)/)
+ return {buf:Buffer.from(r.b64,'base64'),ext:m?m[1]:'png'}
+}
+async function fetchImageBytes(wc,srcURL){
+ if(srcURL.startsWith('data:')){
+  const comma=srcURL.indexOf(','),head=srcURL.slice(0,comma),data=srcURL.slice(comma+1)
+  const m=head.match(/^data:image\/([\w.+-]+)/)
+  return {buf:/;base64$/i.test(head)?Buffer.from(data,'base64'):Buffer.from(decodeURIComponent(data),'utf8'),ext:m?m[1]:'png'}
+ }
+ if(srcURL.startsWith('blob:'))return pageFetchImage(wc,srcURL)
+ let lastErr
+ try{
+  const res=await wc.session.fetch(srcURL,{headers:{Referer:wc.getURL(),Accept:'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'}})
+  if(!res.ok)throw Error('HTTP '+res.status)
+  const m=(res.headers.get('content-type')||'').match(/image\/([\w.+-]+)/)
+  return {buf:Buffer.from(await res.arrayBuffer()),ext:m?m[1]:'png'}
+ }catch(e){lastErr=e}
+ try{return await pageFetchImage(wc,srcURL)}
+ catch(e){throw Error('会话取图 '+(lastErr&&lastErr.message||lastErr)+'；页面内取图 '+(e&&e.message||e))}
+}
 async function saveImage(wc,srcURL){
  try{
-  let buf,ext='png'
-  if(srcURL.startsWith('data:')){
-    const m=srcURL.match(/^data:image\/([\w.+-]+)[;,]/)
-    if(m)ext=m[1]==='jpeg'?'jpg':m[1]
-    buf=Buffer.from(srcURL.slice(srcURL.indexOf(',')+1),'base64')
-  }else{
-    const res=await wc.session.fetch(srcURL)
-    if(!res.ok)throw Error()
-    const type=res.headers.get('content-type')||''
-    const m=type.match(/image\/([\w.+-]+)/)
-    if(m)ext=m[1]==='jpeg'?'jpg':m[1].split('+')[0]
-    buf=Buffer.from(await res.arrayBuffer())
-  }
+  let {buf,ext}=await fetchImageBytes(wc,srcURL)
+  ext=(ext==='jpeg'?'jpg':ext.split('+')[0].replace(/[^\w]/g,''))||'png'
   let name='图片.'+ext
   try{
-    const base=decodeURIComponent(new URL(srcURL).pathname.split('/').pop()||'')
-    if(/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(base))name=base
+   const base=decodeURIComponent(new URL(srcURL).pathname.split('/').pop()||'')
+   if(/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(base))name=base
   }catch{}
-  const r=await dialog.showSaveDialog(win,{title:'图片另存为',defaultPath:path.join(app.getPath('pictures'),name),
-    filters:[{name:'图片',extensions:[ext]},{name:'所有文件',extensions:['*']}]})
+  let dir;try{dir=app.getPath('pictures')}catch{try{dir=app.getPath('downloads')}catch{dir=app.getPath('home')}}
+  const r=await dialog.showSaveDialog(win,{title:'图片另存为',defaultPath:path.join(dir,name),
+   filters:[{name:'图片',extensions:[ext]},{name:'所有文件',extensions:['*']}]})
   if(r.canceled||!r.filePath)return
   fs.writeFileSync(r.filePath,buf)
- }catch{dialog.showErrorBox('图片另存为','保存失败，图片可能已失效，请刷新后重试。')}
+ }catch(e){
+  console.error('saveImage failed',srcURL,e)
+  dialog.showErrorBox('图片另存为','保存失败：'+(e&&e.message?e.message:e)+'\n图片地址：'+String(srcURL).slice(0,200))
+ }
 }
 function contextMenu(wc,p){
  const f=p.editFlags||{},items=[]
@@ -183,7 +198,18 @@ function contextMenu(wc,p){
    items.push({label:'全选',accelerator:'CmdOrCtrl+A',click:()=>wc.selectAll()})
  }
  while(items.length&&items[items.length-1].type==='separator')items.pop()
- if(items.length)Menu.buildFromTemplate(items).popup({window:win})
+ if(items.length){
+  const owner=(win&&!win.isDestroyed())?win:BrowserWindow.fromWebContents(wc)
+  const menu=Menu.buildFromTemplate(items)
+  const opts={window:owner,x:p.x,y:p.y+(owner&&wc!==owner.webContents?42:0)}
+  if(p.frame)opts.frame=p.frame
+  if(p.menuSourceType)opts.sourceType=p.menuSourceType
+  try{menu.popup(opts)}
+  catch(e){
+   console.error('context menu popup failed',e)
+   try{if(owner)owner.focus();menu.popup({window:owner})}catch(e2){console.error('context menu popup retry failed',e2)}
+  }
+ }
 }
 function attachContextMenu(wc){wc.on('context-menu',(_e,p)=>contextMenu(wc,p))}
 function fit(){
