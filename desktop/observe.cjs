@@ -14,7 +14,9 @@ if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai','data:'].includ
   addEventListener('DOMContentLoaded',()=>{
     const warnings='[role=alert],[role=status],[role=alertdialog],[role=dialog],[data-testid*=toast]'
     const task='[data-task-id][data-task-status],[data-generation-id][data-generation-status]'
-    const seen=new Set(),running=new Set(),done=new Set()
+    const seen=new Set(),running=new Set(),done=new Set(),msgSeen=new Set()
+    let msgArmed=false
+    const msgSel='[data-message-id]'
     const inspect=e=>{
       if(!e||!e.isConnected)return
       if(e.matches(warnings)&&!e.querySelector('textarea,[contenteditable=true],[role=log]')&&e.getBoundingClientRect().width){
@@ -44,10 +46,12 @@ if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai','data:'].includ
       route=location.href
       running.clear()
       document.querySelectorAll(task).forEach(e=>seen.add(e.dataset.taskId||e.dataset.generationId))
+      document.querySelectorAll(msgSel).forEach(e=>msgSeen.add(e.dataset.messageId))
+      msgArmed=false;setTimeout(()=>{document.querySelectorAll(msgSel).forEach(e=>msgSeen.add(e.dataset.messageId));msgArmed=true},2500)
     }
     reset()
     document.addEventListener('loadedmetadata',e=>inspect(e.target.closest?.(task)),true)
-    const selector=warnings+','+task
+    const selector=warnings+','+task+','+msgSel
     const observer=new MutationObserver(changes=>{
       if(route!==location.href)reset()
       const nodes=new Set()
@@ -60,6 +64,10 @@ if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai','data:'].includ
         }
       }
       nodes.forEach(inspect)
+      if(msgArmed)for(const c of changes)for(const n of c.addedNodes)if(n.nodeType===1){
+        const hits=n.matches(msgSel)?[n]:[...n.querySelectorAll(msgSel)]
+        for(const h of hits){const mid=h.dataset.messageId;if(mid&&!msgSeen.has(mid)){msgSeen.add(mid);emit('message')}}
+      }
       if(!ready)login()
     })
     observer.observe(document.body,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['data-task-status','data-generation-status','data-result-id']})

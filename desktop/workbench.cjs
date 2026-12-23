@@ -20,7 +20,8 @@ const {read,portrait}=require('./reader.cjs')
 const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
 const members=new Map(),views=new Map(),sources=new Map()
-let db,win,active,closing=false,vault,signing=false
+let db,win,active,activeId=null,closing=false,vault,signing=false
+const titleCounts=new Set()
 const loginFixture=test?pathToFileURL(path.join(__dirname,'login-test.html')).href:null
 const safe={sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
 function notify(id,state){
@@ -105,6 +106,7 @@ ipcMain.on('muse-signal',(e,type,value)=>{
      db.activity(m,now)
      if(!test)request(m,type==='activity'?'timer':'complete')
    }
+   if(['activity','complete','result','message'].includes(type)&&m.id!==activeId)notify(m.id,{unread:true})
    if(type==='warning'&&typeof value==='string'&&exhausted(value)&&!q.video?.start)
      update(m,{...q,video:video(q.video,'auto',now)})
    if(type==='result'){
@@ -254,7 +256,7 @@ function fit(){
 }
 function hide(){
   if(active&&!win.isDestroyed())win.contentView.removeChildView(active)
-  active=null
+  active=null;activeId=null
 }
 
 function closeView(id){
@@ -275,11 +277,17 @@ function select(m,login=false){
    restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}))
    wc.on('before-input-event',shortcut)
    attachContextMenu(wc)
+   wc.on('page-title-updated',(_e,title)=>{
+     const hit=String(title).match(/\((\d+)\)/)
+     if(hit){titleCounts.add(id);if(id!==activeId)notify(id,{unread:Math.min(99,Number(hit[1]))})}
+     else if(titleCounts.delete(id))notify(id,{unread:0})
+   })
    wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
    wc.on('render-process-gone',()=>notify(id,{error:'页面已停止 · 请刷新'}))
    wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):'https://muse.ai/').catch(()=>{})
  }
- active=views.get(id)
+ active=views.get(id);activeId=id
+ notify(id,{unread:0})
  win.contentView.addChildView(active)
  fit()
  active.webContents.focus()

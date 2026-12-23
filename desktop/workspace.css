@@ -91,3 +91,7 @@ input,select{display:block;background:var(--sheet);width:100%;border:1px solid v
 #fields small{overflow-wrap:anywhere}
 @media(max-width:730px){#sync{font-size:0}#sync:before{content:"";display:block}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+
+.tab .badge{flex:none;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:#e5484d;color:#fff;font-size:10px;font-style:normal;font-weight:650;display:grid;place-items:center}
+.tab .badge.dot{min-width:8px;width:8px;height:8px;padding:0;border-radius:50%}
+.tab .badge[hidden]{display:none}

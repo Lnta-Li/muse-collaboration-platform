@@ -12,7 +12,7 @@ const icons={
 }
 
 let model,selected,mode=false,busy=false,timer
-const opened=new Set(),loading=new Set(),cards=new Map(),tabs=new Map()
+const opened=new Set(),loading=new Set(),cards=new Map(),tabs=new Map(),unread=new Map()
 function node(p,tag,t='',cls=''){
   const n=document.createElement(tag);n.className=cls;n.textContent=t;p.append(n);return n
 }
@@ -77,15 +77,20 @@ function drawTabs(){
    if(!n){
      n=node(nav,'div','','tab')
      const b=btn(n,'',()=>show(id))
-     node(b,'i','','avatar');node(b,'span')
+     node(b,'i','','avatar');node(b,'span');node(b,'i','','badge')
      if(!member(id).main)btn(n,'关闭标签',()=>closeTab(id),'close')
      tabs.set(id,n)
    }
    const b=n.firstChild
    n.classList.toggle('chosen',selected===id&&!mode)
    b.setAttribute('aria-pressed',String(selected===id&&!mode))
-   b.title=name(id)+' · '+status(id)[0]
-   b.lastChild.textContent=name(id)
+   const u=unread.get(id)
+   b.title=name(id)+' · '+status(id)[0]+(u?' · 有新消息':'')
+   b.children[1].textContent=name(id)
+   const badge=b.children[2]
+   badge.hidden=!u
+   badge.textContent=typeof u==='number'&&u>0?String(u):''
+   badge.classList.toggle('dot',!(typeof u==='number'&&u>0))
    avatar(b.firstChild,id)
    if(!member(id).main)n.lastChild.setAttribute('aria-label','关闭 '+name(id))
  }
@@ -97,6 +102,7 @@ function drawTabs(){
 }
 nav.onwheel=e=>{if(e.deltaY){e.preventDefault();nav.scrollLeft+=e.deltaY}}
 async function show(id,auth){
+ unread.delete(id)
  await call(auth?'signin':'select',{id,...auth})
  selected=id;opened.add(id);mode=false;$('main').hidden=true;drawTabs()
  tabs.get(id).scrollIntoView({inline:'nearest'})
@@ -203,6 +209,7 @@ desk.status((id,data)=>{
    return
  }
  if(data.error){if(mode)notice(data.error);else if(id===selected)$('#reload').title=data.error;return}
+ if(data.unread!==undefined){if(data.unread)unread.set(id,data.unread);else unread.delete(id)}
  if(data.snapshot)model.snapshots[id]=data.snapshot
  if(data.scanning)loading.add(id)
  if(data.scanning===false)loading.delete(id)
