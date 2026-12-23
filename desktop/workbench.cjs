@@ -11,6 +11,7 @@ fs.mkdirSync(home,{recursive:true})
 app.setPath('userData',home)
 app.setPath('sessionData',home)
 app.setAppLogsPath(path.join(home,'logs'))
+if(process.platform==='win32')app.setAppUserModelId('com.muse.collaboration-workbench')
 app.enableSandbox()
 if(!app.requestSingleInstanceLock()){app.quit();return}
 const url=pathToFileURL(path.join(__dirname,'workspace.html')).href
