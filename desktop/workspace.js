@@ -198,7 +198,6 @@ function trigger(k){
 desk.status((id,data)=>{
  if(!model)return
  if(data.focus)return trigger(data.focus)
- if(data.locked){if($('dialog').open)$('dialog').close();notice('安全密码箱已锁定');return}
  if(data.login){
    if(id===selected){
      const message=$('#loginStatus')

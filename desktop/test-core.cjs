@@ -76,27 +76,25 @@ async function suite(home){
    assert.equal(remaining(v,now+300),pct)
  }
  console.log('PASS calibrated five bands, no history, failures, uploads, missing evidence or duplicate results')
- const fake={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()}
- const vault=new Vault(home,fake),master=randomBytes(18).toString('hex')
- await vault.unlock(master,true)
+ const fake={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(Buffer.from(s).map(b=>b^0x5a)),decryptString:b=>Buffer.from(b).map(x=>x^0x5a).toString()}
+ fs.writeFileSync(path.join(home,'vault-v1.bin'),'legacy')
+ const vault=new Vault(home,fake)
+ assert(!fs.existsSync(path.join(home,'vault-v1.bin')))
+ assert(fs.existsSync(path.join(home,'vault-v1.bin.bak-20261223-取消密码前')))
+ assert.deepEqual(vault.state().saved,[])
  const c={login:'unit@example.invalid',password:randomBytes(18).toString('hex')}
  vault.save(a.id,c)
- assert.throws(()=>vault.use(b.id))
- vault.data.items[b.id]=vault.data.items[a.id]
  assert.throws(()=>vault.use(b.id))
  const changed={...c,password:randomBytes(18).toString('hex')}
  vault.save(a.id,changed)
  assert.deepEqual(vault.use(a.id),changed)
+ assert.deepEqual(new Vault(home,fake).use(a.id),changed)
  const buf=fs.readFileSync(vault.file)
- for(const secret of [c.login,c.password,changed.password,master])assert(!buf.includes(secret))
- vault.lock()
- assert.throws(()=>vault.use(a.id))
- await assert.rejects(vault.unlock(master+'!',false))
- await vault.unlock(master,false)
+ for(const secret of [c.login,c.password,changed.password])assert(!buf.includes(secret))
  vault.remove(a.id)
- assert.throws(()=>vault.use(a.id));vault.lock()
- await assert.rejects(new Vault(home,{isEncryptionAvailable:()=>false}).unlock(master,false))
- console.log('PASS inner encryption, cross-account denial, update, lock, tamper, forget, system protection required')
+ assert.throws(()=>vault.use(a.id))
+ assert.throws(()=>new Vault(home,{isEncryptionAvailable:()=>false}).save(a.id,c))
+ console.log('PASS no-master vault: legacy retired, save, restart readback, update, forget, system protection required')
 }
 const home=fs.mkdtempSync(path.join(__dirname,'tmp-core-'))
 suite(home).catch(e=>{console.error(e.name,e.stack.split('\n').find(s=>s.includes('test-core.cjs')));process.exitCode=1})

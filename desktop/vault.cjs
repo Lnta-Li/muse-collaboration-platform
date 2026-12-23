@@ -1,48 +1,38 @@
 'use strict'
 const fs=require('node:fs'),path=require('node:path')
-const {randomBytes,scrypt,createCipheriv,createDecipheriv}=require('node:crypto')
-const derive=require('node:util').promisify(scrypt)
-const bytes=s=>Buffer.from(s,'base64')
-const text=b=>b.toString('base64')
+const {randomBytes}=require('node:crypto')
 function credentials(login,password){
   if(typeof login!=='string'||!login.trim()||login.length>320||typeof password!=='string'||!password||password.length>1024||/[\r\n\0]/.test(login+password))throw Error()
   return {login:login.trim(),password}
 }
+// No master password: credentials are encrypted only with Electron
+// safeStorage (Windows DPAPI, bound to the current Windows user).
 class Vault{
   constructor(home,safe){
     this.safe=safe
-    this.file=path.join(home,'vault-v1.bin')
-    this.key=null;this.data=null;this.epoch=0
+    this.file=path.join(home,'vault-v2.bin')
+    this.data=null
+    // Retire the old master-password vault: rename it aside untouched,
+    // never read it again. Runs once on startup after the upgrade.
+    const legacy=path.join(home,'vault-v1.bin')
+    if(fs.existsSync(legacy)){
+      let backup=legacy+'.bak-20261223-取消密码前'
+      if(fs.existsSync(backup))backup=legacy+'.bak-'+Date.now()
+      try{fs.renameSync(legacy,backup)}catch{}
+    }
+  }
+  load(){
+    if(this.data)return this.data
+    if(!this.safe.isEncryptionAvailable())throw Error()
+    if(!fs.existsSync(this.file))return this.data={version:2,items:{}}
+    const data=JSON.parse(this.safe.decryptString(fs.readFileSync(this.file)))
+    if(data.version!==2||typeof data.items!=='object'||!data.items)throw Error()
+    return this.data=data
   }
   state(){
-    return {exists:fs.existsSync(this.file),available:this.safe.isEncryptionAvailable(),
-      unlocked:!!this.key,saved:this.key?Object.keys(this.data.items):[]}
-  }
-  lock(){
-    this.epoch++
-    clearTimeout(this.timer)
-    this.key?.fill(0)
-    this.key=null;this.data=null
-  }
-  touch(){
-    clearTimeout(this.timer)
-    this.timer=setTimeout(()=>{this.lock();this.onLock?.()},5*60000)
-    this.timer.unref()
-  }
-  encrypt(id,value){
-    const iv=randomBytes(12)
-    const enc=createCipheriv('aes-256-gcm',this.key,iv)
-    enc.setAAD(Buffer.from('MuseVault/1/'+id))
-    const raw=Buffer.from(JSON.stringify(value))
-    try{return text(Buffer.concat([iv,enc.update(raw),enc.final(),enc.getAuthTag()]))}
-    finally{raw.fill(0)}
-  }
-  decrypt(id,blob){
-    const b=bytes(blob)
-    const dec=createDecipheriv('aes-256-gcm',this.key,b.subarray(0,12))
-    dec.setAAD(Buffer.from('MuseVault/1/'+id));dec.setAuthTag(b.subarray(-16))
-    const raw=Buffer.concat([dec.update(b.subarray(12,-16)),dec.final()])
-    try{return JSON.parse(raw.toString('utf8'))}finally{raw.fill(0)}
+    let saved=[]
+    try{saved=Object.keys(this.load().items)}catch{}
+    return {available:this.safe.isEncryptionAvailable(),saved}
   }
   commit(data){
     const tmp=this.file+'.'+randomBytes(8).toString('hex')+'.tmp'
@@ -51,43 +41,20 @@ class Vault{
     fs.renameSync(tmp,this.file)
     this.data=data
   }
-  async unlock(master,create){
-    if(this.busy||this.key||!this.safe.isEncryptionAvailable()||typeof master!=='string'||master.length<12||master.length>256||create===fs.existsSync(this.file))throw Error()
-    const epoch=this.epoch
-    this.busy=true
-    try{
-      const data=create?{salt:text(randomBytes(16)),items:{}}:JSON.parse(this.safe.decryptString(fs.readFileSync(this.file)))
-      const key=await derive(master,bytes(data.salt),32,{N:131072,r:8,p:1,maxmem:192*1024*1024})
-      if(epoch!==this.epoch){key.fill(0);throw Error()}
-      this.key=key
-      if(create){
-        data.guard=this.encrypt('check','v1')
-        this.commit(data)
-      }else{
-        if(this.decrypt('check',data.guard)!=='v1')throw Error()
-        this.data=data
-      }
-      this.touch()
-    }catch{this.lock();throw Error('Vault locked')}
-    finally{this.busy=false}
-  }
   save(id,input){
-    if(!this.key)throw Error()
-    const item=this.encrypt(id,credentials(input.login,input.password))
-    this.commit({...this.data,items:{...this.data.items,[id]:item}})
-    this.touch()
+    const item=credentials(input.login,input.password)
+    const data=this.load()
+    this.commit({version:2,items:{...data.items,[id]:item}})
   }
   remove(id){
-    if(!this.key)throw Error()
-    const items={...this.data.items}
+    const data=this.load()
+    const items={...data.items}
     delete items[id]
-    this.commit({...this.data,items})
-    this.touch()
+    this.commit({version:2,items})
   }
   use(id){
-    if(!this.key)throw Error()
-    const c=this.decrypt(id,this.data.items[id])
-    this.touch()
+    const c=this.load().items[id]
+    if(!c)throw Error()
     return credentials(c.login,c.password)
   }
 }

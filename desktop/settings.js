@@ -112,35 +112,14 @@ function addAccount(){
    dialog.close();await show(id)
  })
 }
-async function unlock(next){
- const state=await call('vault')
- if(!state.available){popup('安全密码箱不可用','Windows 加密服务不可用，无法保存。仍可直接在官网登录。');return}
- if(state.unlocked)return next(state)
- const create=!state.exists
- popup(create?'设置密码箱主密码':'解锁安全密码箱',create?'使用至少 12 个字符的独立主密码。请妥善保管，遗忘后无法恢复。':'由当前 Windows 用户和主密码共同保护。','解锁',async()=>{
-   if(create&&master.value!==again.value)return fail('两次输入不一致')
-   const value=master.value
-   master.value=''
-   if(again)again.value=''
-   try{
-     const s=await call('unlock',{master:value,create})
-     if(dialog.open)await next(s)
-     else await call('lock')
-   }catch{fail('无法解锁。请核对主密码与当前 Windows 用户。')}
- })
- if(create)$('#ok').textContent='创建并解锁'
- const master=input('主密码','','password');master.minLength=12;master.maxLength=256
- const again=create?input('重复主密码','','password'):null
- master.focus()
-}
 function promptSave(id,alias,c){
  popup('将密码保存到安全密码箱？','muse.ai · 仅在这台电脑保存。选“仅本次登录”将不会写入密码箱。','保存并登录',async()=>{
    const current=read()
-   await unlock(async state=>{
-     if(id&&state.saved.includes(id)){
-       popup('更新已保存的密码？',name(id)+' · 保存后将替换原有凭据。','更新并登录',()=>commit(current))
-     }else await commit(current)
-   })
+   const state=await call('vault')
+   if(!state.available)return fail('Windows 加密服务不可用，无法保存。')
+   if(id&&state.saved.includes(id)){
+     popup('更新已保存的密码？',name(id)+' · 保存后将替换原有凭据。','更新并登录',()=>commit(current))
+   }else await commit(current)
  })
  const read=accountInputs(c)
  const commit=async current=>{
@@ -167,21 +146,14 @@ function entry(id){
 }
 async function savedLogin(id){
  const s=await call('vault')
- if(!s.exists)return directLogin(id)
- await unlock(state=>{
-   if(!state.saved.includes(id))return directLogin(id)
-   popup('使用已保存的密码登录？',name(id)+' · 仅在匹配的官方登录表单中使用。若已登录将保留当前会话。验证码和二次验证请本人完成。','登录',()=>startLogin(id,{saved:true}))
-   action('改用其他登录信息',()=>directLogin(id))
- })
+ if(!s.saved.includes(id))return directLogin(id)
+ popup('使用已保存的密码登录？',name(id)+' · 仅在匹配的官方登录表单中使用。若已登录将保留当前会话。验证码和二次验证请本人完成。','登录',()=>startLogin(id,{saved:true}))
+ action('改用其他登录信息',()=>directLogin(id))
 }
 async function settings(){
  const s=await call('vault')
- popup('设置','安全密码箱 · '+(s.unlocked?'已解锁，5 分钟无密码操作后自动锁定':'已锁定'))
- if(!s.unlocked){
-   action(s.exists?'解锁安全密码箱':'设置安全密码箱',()=>unlock(settings))
-   node(fields,'small','只保存你明确同意加入的账号密码，不读取浏览器存储。锁定密码箱不会退出已登录的网页。')
- }else{
-   action('立即锁定',async()=>{await call('lock');await settings()})
+ popup('设置',s.available?'保存的密码由当前 Windows 用户加密保护，无需主密码。':'Windows 加密服务不可用，无法保存密码。')
+ if(s.available){
    for(const m of model.members){
      const saved=s.saved.includes(m.id)
      if(m.hidden&&!saved)continue
@@ -199,5 +171,6 @@ async function settings(){
      })
    }
  }
+ node(fields,'small','只保存你明确同意加入的账号密码，不读取浏览器存储。')
  node(fields,'small','成员协作请使用官方页面中的 Muse Network。')
 }

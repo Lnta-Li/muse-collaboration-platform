@@ -1,5 +1,5 @@
 const {app,BrowserWindow,WebContentsView,ipcMain,dialog,Menu,clipboard,shell}=require('electron')
-const {nativeTheme,safeStorage,powerMonitor,nativeImage}=require('electron')
+const {nativeTheme,safeStorage,nativeImage}=require('electron')
 const {Vault,credentials}=require('./vault.cjs')
 const {signIn}=require('./signin.cjs')
 const fs=require('node:fs'),path=require('node:path')
@@ -301,8 +301,6 @@ function model(){
 async function handle(d){
  if(d.op==='accounts')return model()
  if(d.op==='vault')return vault.state()
- if(d.op==='lock'){vault.lock();return vault.state()}
- if(d.op==='unlock'){await vault.unlock(d.master,d.create===true);return vault.state()}
  if(d.op==='add'){
    const m=db.add(d.alias)
    members.set(m.id,m)
@@ -329,7 +327,7 @@ async function handle(d){
      const view=active
      if(test&&view.webContents.getURL()!==loginFixture)await view.webContents.loadURL(loginFixture)
      signing=true
-     signIn(view.webContents,c,()=>active===view&&!closing&&(!saved||!!vault.key),loginFixture)
+     signIn(view.webContents,c,()=>active===view&&!closing,loginFixture)
        .then(status=>notify(m.id,{login:status})).finally(()=>{signing=false})
      return true
    }
@@ -347,10 +345,6 @@ const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#
 app.on('second-instance',()=>{if(win){win.restore();win.focus()}})
 app.whenReady().then(async()=>{
  vault=new Vault(home,safeStorage)
- vault.onLock=()=>notify('',{locked:true})
- const lock=()=>{vault.lock();vault.onLock()}
- powerMonitor.on('lock-screen',lock)
- powerMonitor.on('suspend',lock)
  db=new Accounts(home)
  for(const m of db.list())members.set(m.id,m)
  win=new BrowserWindow({width:1360,height:900,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
@@ -360,7 +354,7 @@ app.whenReady().then(async()=>{
  win.on('resize',fit)
  win.webContents.on('before-input-event',shortcut)
  attachContextMenu(win.webContents)
- win.on('close',()=>{closing=true;runner.stop();vault.lock()})
+ win.on('close',()=>{closing=true;runner.stop()})
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
  win.on('closed',()=>{for(const id of views.keys())closeView(id);db.close();app.quit()})
