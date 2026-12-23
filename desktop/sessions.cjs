@@ -32,8 +32,9 @@ function prefs(id){
     const s=session.fromPartition(id)
     // muse.ai 按 UA 拦未知应用名(发行版 package.json 的 name/version 会进 UA,返回 4xx);统一成纯 Chrome UA
     s.setUserAgent(s.getUserAgent().replace(/\sElectron\/[\d.]+/,'').replace(/\s[^\s/]+\/[\d.]+(?=\sChrome\/)/,''))
-    s.setPermissionRequestHandler((_w,_p,done)=>done(false))
-    s.setPermissionCheckHandler(()=>false)
+    const clipboardPerm=p=>typeof p==='string'&&p.startsWith('clipboard')
+    s.setPermissionRequestHandler((_w,p,done)=>done(clipboardPerm(p)))
+    s.setPermissionCheckHandler((_w,p)=>clipboardPerm(p))
     if(!registered.has(s)){s.on('will-download',onDownload);registered.add(s)}
     stores.set(id,s)
   }
