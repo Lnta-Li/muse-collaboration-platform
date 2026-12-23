@@ -1,0 +1,77 @@
+﻿# 多AI协作平台 免安装发行版打包脚本
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.3]
+param([string]$Version = 'V1.3')
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$desktop = Join-Path $root 'desktop'
+$dist = Join-Path $desktop 'node_modules\electron\dist'
+$date = Get-Date -Format 'yyyyMMdd'
+$name = "多AI协作平台-$Version-$date"
+$outRoot = Join-Path $root '发行版'
+$out = Join-Path $outRoot $name
+$zip = Join-Path $outRoot "$name.zip"
+
+if (-not (Test-Path (Join-Path $dist 'electron.exe'))) { throw "找不到 Electron 本体: $dist" }
+
+# 清理同名旧产物（只删发行版目录内同名项）
+if (Test-Path $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+
+# 1. Electron 本体
+Copy-Item -Path (Join-Path $dist '*') -Destination $out -Recurse -Force
+# exe 改名
+Rename-Item -LiteralPath (Join-Path $out 'electron.exe') -NewName '多AI协作平台.exe'
+# 删除默认应用，换成我们的 app
+Remove-Item -LiteralPath (Join-Path $out 'resources\default_app.asar') -Force -ErrorAction SilentlyContinue
+# locales 只保留中文和英文，减小体积
+Get-ChildItem -LiteralPath (Join-Path $out 'locales') -File |
+  Where-Object { $_.Name -notin @('zh-CN.pak','en-US.pak') } |
+  Remove-Item -Force
+
+# 2. 应用运行必需文件 -> resources\app
+$app = Join-Path $out 'resources\app'
+New-Item -ItemType Directory -Path $app -Force | Out-Null
+$files = @(
+  'workbench.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
+  'sessions.cjs','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
+  'workspace.html','workspace.css','workspace.js','settings.js'
+)
+foreach ($f in $files) {
+  $src = Join-Path $desktop $f
+  if (-not (Test-Path $src)) { throw "缺运行必需文件: $src" }
+  Copy-Item -LiteralPath $src -Destination $app -Force
+}
+# package.json: 入口指向 workbench.cjs
+$pkg = [ordered]@{
+  name = 'muse-collaboration-workbench'
+  productName = '多AI协作平台'
+  version = ($Version -replace '^V','')
+  main = 'workbench.cjs'
+} | ConvertTo-Json
+[IO.File]::WriteAllText((Join-Path $app 'package.json'), $pkg, [Text.UTF8Encoding]::new($false))
+
+# 3. 使用说明
+$readme = @"
+多AI协作平台 $Version 免安装版（$date）
+
+使用方法：
+1. 把整个文件夹拷到任意 Windows 电脑（不要只拷 exe，旁边的文件都要在）。
+2. 双击「多AI协作平台.exe」即可打开，不需要安装 Node 或其他软件。
+3. 首次打开是全新环境，账号需要重新登录；点协作中心「添加账号」或顶栏「＋」添加。
+
+说明：
+- 账号登录态、额度记录、密码箱保存在本机 %LOCALAPPDATA%\MuseCollaborationLab\v1，不随文件夹迁移，换电脑需重新登录。
+- 删除本文件夹即卸载程序；如需连数据一起清，另删上面的数据目录。
+"@
+[IO.File]::WriteAllText((Join-Path $out '使用说明.txt'), $readme, [Text.UTF8Encoding]::new($false))
+
+# 4. 压缩
+Compress-Archive -LiteralPath $out -DestinationPath $zip -CompressionLevel Optimal
+
+$folderMB = '{0:N1}' -f ((Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+$zipMB = '{0:N1}' -f ((Get-Item -LiteralPath $zip).Length / 1MB)
+Write-Output "OUT=$out"
+Write-Output "ZIP=$zip"
+Write-Output "FOLDER_MB=$folderMB"
+Write-Output "ZIP_MB=$zipMB"

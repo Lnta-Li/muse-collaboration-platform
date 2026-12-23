@@ -6,6 +6,7 @@ desktop/.cache/
 desktop/tmp*/
 desktop/archive/
 验收/
+发行版/
 
 vault-v1.bin*
 *.vault
