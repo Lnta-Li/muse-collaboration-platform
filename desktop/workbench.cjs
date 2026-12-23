@@ -290,7 +290,7 @@ function hide(){
 
 function closeView(id){
  const v=views.get(id)
- if(!closing){ui.opened=ui.opened.filter(x=>x!==id);saveUi()}
+ if(!closing){ui.opened=ui.opened.filter(x=>x!==id);saveUi(true)}
  if(!v)return
  if(v===active)hide()
  views.delete(id)
@@ -322,7 +322,7 @@ function select(m,login=false){
  active=views.get(id);activeId=id
  ui.activeId=id;ui.mode=false
  if(!ui.opened.includes(id))ui.opened.push(id)
- saveUi()
+ saveUi(true)
  notify(id,{unread:0})
  win.contentView.addChildView(active)
  fit()
@@ -349,10 +349,10 @@ async function handle(d){
    if(opened.includes(d.activeId))ui.activeId=d.activeId
    ui.mode=!!d.mode
    for(const id of Object.keys(ui.urls))if(!members.has(id))delete ui.urls[id]
-   saveUi()
+   saveUi(true)
    return true
  }
- if(d.op==='center'){hide();ui.mode=true;saveUi();return true}
+ if(d.op==='center'){hide();ui.mode=true;saveUi(true);return true}
  if(d.op==='reload'){active?.webContents.reload();return true}
  if(d.op==='refresh'){
    for(const m of members.values())if(!d.id||d.id===m.id)request(m,'manual')
@@ -418,4 +418,5 @@ app.whenReady().then(async()=>{
  await win.loadURL(url)
  if(!test){setTimeout(schedule,3000);setInterval(schedule,60000)}
 }).catch(()=>{dialog.showErrorBox('协作工作台','启动失败。请检查账号库和本地环境，原始数据已保留。');app.quit()})
+app.on('before-quit',()=>{captureUi();saveUi(true)})
 app.on('window-all-closed',()=>app.quit())

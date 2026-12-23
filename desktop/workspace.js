@@ -57,6 +57,31 @@ function name(id){
  return q(id).name||(m.alias==='成员 '+m.code?'待登录账号':m.alias)
 }
 const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+function remainText(target,approx=false){
+ if(!Number.isFinite(target))return '未知'
+ const ms=target-Date.now()
+ if(ms<=0)return '已到期，待刷新'
+ const mins=Math.ceil(ms/60000),d=Math.floor(mins/1440),h=Math.floor(mins%1440/60),m=mins%60
+ const body=d?d+'天'+h+'小时':h?h+'小时'+(m?m+'分钟':''):m+'分钟'
+ return (approx?'约':'')+body
+}
+// 周额度重置页面只给日期（如「12月27日」），无时刻时按当天中午约算并标注「约」
+function resetTarget(text){
+ if(!text)return null
+ const s=String(text)
+ let m=s.match(/(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2})[:：](\d{2}))?/)
+ if(!m){const n=s.match(/(\d{1,2})\s*月\s*(\d{1,2})\s*日(?:\s*(\d{1,2})[:：](\d{2}))?/)
+   if(n)m=[n[0],null,n[1],n[2],n[3],n[4]]}
+ if(m){
+   const now=new Date(),hasTime=m[4]!=null
+   const at=year=>new Date(year,+m[2]-1,+m[3],hasTime?+m[4]:12,hasTime?+m[5]:0).getTime()
+   let t=at(m[1]?+m[1]:now.getFullYear())
+   if(!m[1]&&t<now.getTime()-12*3600000)t=at(now.getFullYear()+1)
+   return {t,approx:!hasTime}
+ }
+ const parsed=Date.parse(s)
+ return Number.isFinite(parsed)?{t:parsed,approx:false}:null
+}
 function status(id){
  const s=q(id)
  if(loading.has(id))return ['刷新中','']
@@ -165,15 +190,17 @@ function buildCard(id){
      const percent=Number.isFinite(used)?Math.round((100-used)*100)/100:null
      draw(percent,percent==null?'':old?'上次剩余':'剩余',detail+(old&&s[key+'At']?' · '+stamp(s[key+'At']):''),old)
    }
-   observed('week',week,'重置 · '+(s.reset||'未知'))
-   observed('bonus',extra,'重置 · '+(s.bonusReset||'未知')+(s.balance?'   /   剩余 '+s.balance:''))
+   const rt=resetTarget(s.reset)
+   const sameDay=rt&&new Date(rt.t).toDateString()===new Date(now).toDateString()
+   observed('week',week,!rt?'重置剩余 · 未知':rt.approx&&sameDay?'重置剩余 · 今天（'+s.reset+'）':'重置剩余 · '+remainText(rt.t,rt.approx)+'（'+s.reset+'）')
+   observed('bonus',extra,s.balance?'剩余 '+s.balance:'')
    const expired=v.due&&now>=v.due||v.cycle&&now>=v.cycle+604800000
    const pct=expired?null:v.percent
    const due=v.due||v.cycle&&v.cycle+604800000
    const usable=!expired&&!v.start&&(v.seconds>0||v.confirmed&&now<v.confirmed+604800000||s.state==='已登录'&&Number.isFinite(s.week))
    const origin=pct===0?(v.source==='auto'?'提示耗尽':'手动耗尽'):pct===100?'已确认剩余':pct!=null?'估算剩余':usable?'未校准':''
    const info=expired?'到期待核实':v.start?'已耗尽':v.seconds?'观测 '+Math.round(v.seconds)+' 秒'+(!v.capacity?' · 待校准':''):v.confirmed?'生成成功确认可用，余量未知':usable?'未观测到耗尽，生成或耗尽后自动校准':''
-   film(pct!=null?pct:usable?'可用':null,origin,'重置 · '+(due?'预计 '+stamp(due):'未知')+(info?'   /   '+info:''),!!expired)
+   film(pct!=null?pct:usable?'可用':null,origin,(expired?'已到期':'重置剩余 · '+(due?remainText(due):'未知'))+(info?'   /   '+info:''),!!expired)
    time.textContent=s.at?(stale?'上次 ':'更新 ')+stamp(s.at):'尚无读数'
    refresh.disabled=loading.has(id)
  }}
@@ -236,8 +263,7 @@ run(async()=>{
  const saved=model.ui||{}
  const restored=(saved.opened||[]).filter(id=>member(id)&&!member(id).hidden)
  if(restored.length){
-   for(const id of restored)opened.add(id)
-   if(!opened.has(mainId()))opened.add(mainId())
+   for(const id of restored.includes(mainId())?restored:[mainId(),...restored])opened.add(id)
    selected=opened.has(saved.activeId)?saved.activeId:mainId()
    if(saved.mode){await center();return}
  }else{
