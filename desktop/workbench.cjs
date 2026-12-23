@@ -275,7 +275,7 @@ function select(m,login=false){
    views.set(id,v)
    const wc=v.webContents
    attach(m,wc)
-   restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}))
+   restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}),false,true)
    wc.on('before-input-event',shortcut)
    attachContextMenu(wc)
    wc.on('page-title-updated',(_e,title)=>{
