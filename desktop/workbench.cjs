@@ -120,10 +120,45 @@ function shortcut(e,k){
  else if(k.control&&code==='Tab'){e.preventDefault();notify('',{focus:k.shift?'prev':'next'})}
  else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();notify('',{focus:'reload'})}
 }
-async function pageFetchImage(wc,srcURL){
- const r=await wc.executeJavaScript('fetch('+JSON.stringify(srcURL)+',{credentials:"include"}).then(async r=>{if(!r.ok)throw Error("HTTP "+r.status);const b=await r.arrayBuffer();let s="";const u=new Uint8Array(b);for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return{type:r.headers.get("content-type")||"",b64:btoa(s)}})')
+async function frameFetchImage(frame,srcURL){
+ const code='(async()=>{const src='+JSON.stringify(srcURL)+';'
+  +'const buf2b64=b=>{let s="";const u=new Uint8Array(b);for(let i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));return btoa(s)};'
+  +'try{const r=await fetch(src,{credentials:"include"});if(!r.ok)throw Error("HTTP "+r.status);'
+  +'return{type:r.headers.get("content-type")||"",b64:buf2b64(await r.arrayBuffer())}}catch(e1){'
+  +'const im=[...document.images].find(i=>i.src===src||i.currentSrc===src);'
+  +'if(im&&im.naturalWidth){try{const c=document.createElement("canvas");c.width=im.naturalWidth;c.height=im.naturalHeight;'
+  +'c.getContext("2d").drawImage(im,0,0);const d=c.toDataURL("image/png");'
+  +'return{type:"image/png",b64:d.slice(d.indexOf(",")+1)}}catch(e2){return{err:String(e1&&e1.message||e1)+" / canvas "+String(e2&&e2.message||e2)}}}'
+  +'return{err:String(e1&&e1.message||e1)}}})()'
+ const r=await frame.executeJavaScript(code)
+ if(!r||r.err||!r.b64)throw Error(r&&r.err||'empty result')
  const m=(r.type||'').match(/image\/([\w.+-]+)/)
  return {buf:Buffer.from(r.b64,'base64'),ext:m?m[1]:'png'}
+}
+async function pageFetchImage(wc,srcURL){
+ let frames=[]
+ try{frames=wc.mainFrame.framesInSubtree}catch{}
+ if(!frames.length)frames=[wc.mainFrame]
+ // 图片所属 frame 优先：先探哪个 frame 里有这张 img
+ const owners=[],others=[]
+ for(const f of frames){
+  let has=false
+  try{has=await f.executeJavaScript('[...document.images].some(i=>i.src==='+JSON.stringify(srcURL)+'||i.currentSrc==='+JSON.stringify(srcURL)+')')}catch{}
+  ;(has?owners:others).push(f)
+ }
+ const errs=[]
+ for(const f of [...owners,...others]){
+  try{return await frameFetchImage(f,srcURL)}catch(e){errs.push(String(e&&e.message||e))}
+ }
+ throw Error(errs[0]||'Failed to fetch')
+}
+async function captureImageFallback(wc,srcURL){
+ // 兜底：主 frame 内定位 img 区域截图裁剪（屏幕分辨率 PNG）
+ const rect=await wc.executeJavaScript('(()=>{const im=[...document.images].find(i=>i.src==='+JSON.stringify(srcURL)+'||i.currentSrc==='+JSON.stringify(srcURL)+');if(!im)return null;const r=im.getBoundingClientRect();return{x:r.x,y:r.y,width:r.width,height:r.height,dpr:window.devicePixelRatio||1}})()')
+ if(!rect||rect.width<1||rect.height<1)throw Error('capture: img not located')
+ const img=await wc.capturePage({x:Math.max(0,Math.floor(rect.x)),y:Math.max(0,Math.floor(rect.y)),width:Math.ceil(rect.width),height:Math.ceil(rect.height)})
+ if(img.isEmpty())throw Error('capture: empty')
+ return {buf:img.toPNG(),ext:'png'}
 }
 async function fetchImageBytes(wc,srcURL){
  if(srcURL.startsWith('data:')){
@@ -131,7 +166,7 @@ async function fetchImageBytes(wc,srcURL){
   const m=head.match(/^data:image\/([\w.+-]+)/)
   return {buf:/;base64$/i.test(head)?Buffer.from(data,'base64'):Buffer.from(decodeURIComponent(data),'utf8'),ext:m?m[1]:'png'}
  }
- if(srcURL.startsWith('blob:'))return pageFetchImage(wc,srcURL)
+ if(srcURL.startsWith('blob:')){try{return await pageFetchImage(wc,srcURL)}catch(e){try{return await captureImageFallback(wc,srcURL)}catch{throw e}}}
  let lastErr
  try{
   const res=await wc.session.fetch(srcURL,{headers:{Referer:wc.getURL(),Accept:'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'}})
@@ -140,7 +175,7 @@ async function fetchImageBytes(wc,srcURL){
   return {buf:Buffer.from(await res.arrayBuffer()),ext:m?m[1]:'png'}
  }catch(e){lastErr=e}
  try{return await pageFetchImage(wc,srcURL)}
- catch(e){throw Error('会话取图 '+(lastErr&&lastErr.message||lastErr)+'；页面内取图 '+(e&&e.message||e))}
+ catch(e){try{return await captureImageFallback(wc,srcURL)}catch{throw Error('会话取图 '+(lastErr&&lastErr.message||lastErr)+'；页面内取图 '+(e&&e.message||e))}}
 }
 async function saveImage(wc,srcURL){
  try{
