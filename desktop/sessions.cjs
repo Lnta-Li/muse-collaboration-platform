@@ -5,6 +5,8 @@ const stores=new Map()
 function prefs(id){
   if(!stores.has(id)){
     const s=session.fromPartition(id)
+    // muse.ai 按 UA 拦未知应用名(发行版 package.json 的 name/version 会进 UA,返回 4xx);统一成纯 Chrome UA
+    s.setUserAgent(s.getUserAgent().replace(/\sElectron\/[\d.]+/,'').replace(/\s[^\s/]+\/[\d.]+(?=\sChrome\/)/,''))
     s.setPermissionRequestHandler((_w,_p,done)=>done(false))
     s.setPermissionCheckHandler(()=>false)
     s.on('will-download',e=>e.preventDefault())
