@@ -64,6 +64,7 @@ small,.meta{color:var(--muted);font-size:12px}
 .track{height:6px;overflow:hidden;background:var(--track);border-radius:10px;margin:6px 0}
 .track i{display:block;height:100%;background:var(--fill);border-radius:10px}
 .track.unknown{background:repeating-linear-gradient(115deg,var(--track) 0 4px,var(--paper) 4px 7px)}
+.track.usable i{background:repeating-linear-gradient(115deg,var(--button) 0 7px,var(--film) 7px 14px)}
 .metric small{display:block;overflow-wrap:anywhere}
 .meta{border-top:1px solid var(--border);padding-top:12px;gap:3px}
 .meta span{margin-right:auto}

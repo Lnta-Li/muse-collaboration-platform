@@ -128,15 +128,16 @@ function metric(box,label,cls,id){
  const track=node(area,'div','','track'),bar=node(track,'i'),info=node(area,'small')
  track.setAttribute('role','progressbar');track.setAttribute('aria-label',label+'剩余')
  return (percent,source,detail,stale=false)=>{
-   const known=Number.isFinite(percent)
+   const known=Number.isFinite(percent),usable=typeof percent==='string'
    hint.textContent=source
    num.textContent=known?percent+'%':typeof percent==='string'?percent:'未知'
    area.classList.toggle('low',known&&percent<=15)
-   track.classList.toggle('unknown',!known)
+   track.classList.toggle('unknown',!known&&!usable)
+   track.classList.toggle('usable',usable)
    if(known)track.setAttribute('aria-valuenow',percent)
    else track.removeAttribute('aria-valuenow')
    track.setAttribute('aria-valuetext',source+' '+num.textContent)
-   bar.style.width=(known?percent:0)+'%'
+   bar.style.width=(known?percent:usable?100:0)+'%'
    info.textContent=detail;info.title=detail
    info.classList.toggle('stale',stale)
  }
