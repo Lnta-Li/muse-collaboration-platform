@@ -27,7 +27,7 @@ function onDownload(_e,item,wc){
     }
   })
 }
-// 隐私权限:默认全部放行(yo 要求),设置页可逐项关闭,持久化到数据目录 permissions.json
+// 隐私权限:默认全部放行,设置页可逐项关闭,持久化到数据目录 permissions.json
 const PERMISSION_DEFAULTS={microphone:true,camera:true,geolocation:true,notifications:true,clipboard:true,screen:true,midi:true,devices:true,display:true}
 let permissionState={...PERMISSION_DEFAULTS},permissionFile=null
 function initPermissions(home){
