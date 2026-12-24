@@ -67,11 +67,11 @@ function editVideo(id){
 }
 function editAccount(id){
  const m=member(id)
- popup('账号设置',name(id)+' · 编号 '+m.code,'保存',async()=>{
-   await call('rename',{id,alias:alias.value.trim()})
+ popup('账号设置',accountName(id)+' · 编号 '+m.code,'保存',async()=>{
+   await call('rename',{id,alias:alias.value.trim()||(m.main?'主 Muse':'待登录账号')})
    dialog.close();await reloadModel()
  })
- const alias=input('本地备注',m.alias);alias.maxLength=48
+ const alias=input('备注名（留空用默认）',defaultAlias(m.alias)?'':m.alias,'text',false);alias.maxLength=48;alias.placeholder='默认：'+name(id)
  if(!m.main)action('从工作台移除',()=>{
    popup('移除 '+name(id),'将关闭此标签并停止刷新。登录环境、备注、历史额度与密码箱记录保留，可从“已移除”恢复。','确认移除',async()=>{
      await call('archive',{id});opened.delete(id)
@@ -82,7 +82,7 @@ function editAccount(id){
 }
 function restore(){
  popup('已移除账号','恢复后仍使用原来的独立登录环境。')
- for(const m of model.members.filter(m=>m.hidden))action('恢复 · '+m.alias,async()=>{
+ for(const m of model.members.filter(m=>m.hidden))action('恢复 · '+name(m.id),async()=>{
    await call('restore',{id:m.id});dialog.close();await reloadModel()
  })
 }

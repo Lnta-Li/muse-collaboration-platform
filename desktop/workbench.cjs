@@ -70,7 +70,7 @@ const runner=queue(async(id,job)=>{
  const m=members.get(id)
  if(!m||m.hidden||closing)return
  const before=m.snapshot
- const needName=!before.name||before.state==='需登录'||Date.now()-before.nameAt>=6*HOUR
+ const needName=!before.name||before.state==='需登录'||Date.now()-before.nameAt>=6*HOUR||(!before.email&&Date.now()-(before.emailAt||0)>=6*HOUR)
  let data={}
  const wc=views.get(id)?.webContents
  if(!job.quota&&wc&&isMuse(wc)){
@@ -79,12 +79,14 @@ const runner=queue(async(id,job)=>{
  if(job.quota||!data.avatar||needName)
    data=await read(m.partition,test?pathToFileURL(path.join(__dirname,'settings-test.html')).href:null,{...job,needName})
  if(closing||m.hidden)return
- const {name,avatar,moving,...fields}=data
+ const {name,email,avatar,moving,...fields}=data
  const old=m.snapshot,now=Date.now()
- const changed=old.name&&name&&old.name!==name
+ const changed=(old.name&&name&&old.name!==name)||(old.email&&email&&old.email!==email)
  const previous=changed?{}:old
  const q={...previous,...fields}
  if(name){q.name=name;q.nameSource='profile';q.nameAt=now}
+ if(email)q.email=email
+ if(needName&&job.quota)q.emailAt=now
  if(job.quota){
    q.checked=now
    q.failures=data.at?0:(previous.failures||0)+1

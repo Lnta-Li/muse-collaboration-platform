@@ -52,9 +52,16 @@ const q=id=>model.snapshots[id]||{}
 const member=id=>model.members.find(m=>m.id===id)
 const list=()=>model.members.filter(m=>!m.hidden)
 const mainId=()=>model.members.find(m=>m.main).id
+const defaultAlias=a=>!a||a==='主 Muse'||a==='待登录账号'||/^成员\s*[A-Z]$/.test(a)
 function name(id){
  const m=member(id)
- return q(id).name||(m.alias==='成员 '+m.code?'待登录账号':m.alias)
+ if(!defaultAlias(m.alias))return m.alias
+ const i=list().findIndex(x=>x.id===id)
+ return '成员'+String.fromCharCode(65+(i<0?list().length:i))
+}
+function accountName(id){
+ const s=q(id)
+ return s.email||s.name||'待登录账号'
 }
 const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 function remainText(target,approx=false){
@@ -118,7 +125,7 @@ function drawTabs(){
    n.classList.toggle('chosen',selected===id&&!mode)
    b.setAttribute('aria-pressed',String(selected===id&&!mode))
    const u=unread.get(id)
-   b.title=name(id)+' · '+status(id)[0]+(u?' · 有新消息':'')
+   b.title=name(id)+' · '+accountName(id)+' · '+status(id)[0]+(u?' · 有新消息':'')
    b.children[1].textContent=name(id)
    const badge=b.children[2]
    badge.hidden=!u
@@ -181,8 +188,7 @@ function buildCard(id){
    const m=member(id),s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
    avatar(pic,id);title.textContent=title.title=name(id)
-   const remark=m.alias===name(id)||m.alias==='主 Muse'||m.alias==='成员 '+m.code?'':' · '+m.alias
-   subtitle.textContent=subtitle.title=(m.main?'主账号':'成员')+remark+(s.avatarFailures?' · 头像待重试':'')
+   subtitle.textContent=subtitle.title=accountName(id)+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=label;badge.className='badge '+color
    const stale=s.state!=='已登录'||now-s.at>(s.interval||600000)+120000
    const observed=(key,draw,detail)=>{

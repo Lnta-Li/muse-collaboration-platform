@@ -28,8 +28,10 @@ function inspect(){
     const options=[...menu.querySelectorAll('[role=menuitem],button,span,div')].filter(e=>visible(e)&&settings.test(text(e)))
     const item=options.find(e=>!e.childElementCount)||options[0]
     if(!item)return {}
-    const name=menu.querySelector('[data-testid="profile-name"],[data-testid="account-name"]')?.innerText?.trim()
-    return {stage:'menu',point:point(item),name:name&&name.length<=64&&!name.includes('@')&&!settings.test(name)?name:''}
+    const raw=menu.querySelector('[data-testid="profile-name"],[data-testid="account-name"]')?.innerText?.trim()
+    const email=raw&&raw.length<=128&&/^[^@\s]+@[^@\s]+$/.test(raw)?raw:''
+    const name=email?email.split('@')[0]:raw
+    return {stage:'menu',point:point(item),name:name&&name.length<=64&&!name.includes('@')&&!settings.test(name)?name:'',email}
   }
   const buttons=[...document.querySelectorAll('button,[role=button]')].filter(visible)
   const bt=buttons.find(e=>settings.test(e.getAttribute('aria-label')||e.title)&&e.getBoundingClientRect().x<300)
@@ -43,29 +45,30 @@ async function profile(wc){
   try{
     await wc.loadURL(origin+'/')
     for(let i=0;i<12;i++){
-      if(wc.isDestroyed()||new URL(wc.getURL()).origin!==origin)return ''
+      if(wc.isDestroyed()||new URL(wc.getURL()).origin!==origin)return {}
       const value=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:`(()=>{
         for(const a of document.querySelectorAll('a[href*="/account_overview/"]')){
           if(!a.querySelector('svg image,img'))continue
           const [n,role]=a.innerText.split(String.fromCharCode(10)).map(s=>s.trim())
           if(!n||!role||(!n.includes('@')&&!/profile|个人资料|个人档案|檔案|个人主页/i.test(role)))continue
           const label=n.startsWith('@')?n.slice(1):n.split('@')[0]
-          if(label&&label.length<=64&&!label.includes('@'))return label
+          if(label&&label.length<=64&&!label.includes('@'))return {name:label,email:/^[^@\s]+@[^@\s]+$/.test(n)?n:''}
         }
         return ''
       })()`}])
-      if(value)return value
+      if(value&&value.name)return value
       await wait(450)
     }
   }catch{}
-  return ''
+  return {}
 }
 
 function identity(){
   const visible=e=>e.getBoundingClientRect().width>0
   const account=document.querySelector('[data-testid="profile-name"],[data-testid="account-name"],[data-testid="muse-name"]')
-  const label=account&&visible(account)?account.innerText.trim().split('@')[0].slice(0,64):''
-  const result={label}
+  const raw=account&&visible(account)?account.innerText.trim():''
+  const label=raw.split('@')[0].slice(0,64)
+  const result={label,email:/^[^@\s]+@[^@\s]+$/.test(raw)?raw:''}
   const candidates=document.querySelectorAll('[role="img"][aria-label*="Muse"] :is(img,video[data-hatch-avatar-layer]), [data-hatch-avatar-interaction] :is(img,video[data-hatch-avatar-layer]), [data-testid="muse-avatar"] img')
   for(const image of candidates){
     if(!visible(image)||!(image.naturalWidth||image.videoWidth)||getComputedStyle(image).opacity==='0')continue
@@ -96,7 +99,7 @@ async function portrait(wc,fixture){
       info.avatar=image.resize({width:96,height:96}).toDataURL()
     }
   }
-  return {avatar:info.avatar,name:info.label,moving:!!info.moving}
+  return {avatar:info.avatar,name:info.label,email:info.email||'',moving:!!info.moving}
 }
 async function read(partition,fixture,job){
   const w=new BrowserWindow({show:false,width:1360,height:900,webPreferences:{...prefs(partition),backgroundThrottling:false}})
@@ -121,6 +124,7 @@ async function read(partition,fixture,job){
       const r=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'('+inspect.toString()+')()'}])
       if(r.login&&++login>4)return {state:'需登录'}
       if(r.name)ret.name=r.name
+      if(r.email)ret.email=r.email
       if(r.usage){
         const q=parseUsage(r.usage)
         if(q&&(q.week!=null&&q.bonus!=null||i>20)){
@@ -135,7 +139,11 @@ async function read(partition,fixture,job){
       }
     }
     if(job.quota&&!ret.at)ret.state='未读到额度'
-    if(!fixture&&job.needName&&!ret.name&&(clicks.menu!=null||ret.avatar))ret.name=await profile(wc)
+    if(!fixture&&job.needName&&(!ret.name||!ret.email)&&(clicks.menu!=null||ret.avatar)){
+      const p=await profile(wc)
+      if(p.name&&!ret.name)ret.name=p.name
+      if(p.email)ret.email=p.email
+    }
     return ret
   }catch{return {...ret,...(job.quota&&!ret.at?{state:'刷新失败'}:{})}}
   finally{clearTimeout(timer);if(!w.isDestroyed())w.destroy()}
