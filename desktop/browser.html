@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>新建网页</title>
+<link rel="stylesheet" href="browser.css">
+</head>
+<body>
+<header>
+<button id="back" title="后退 · Alt+←" aria-label="后退"></button>
+<button id="forward" title="前进 · Alt+→" aria-label="前进"></button>
+<button id="reload" title="刷新 · F5" aria-label="刷新"></button>
+<form id="addressForm"><input id="address" placeholder="输入网址或搜索内容" spellcheck="false" autocomplete="off"></form>
+<form id="searchForm"><input id="search" placeholder="百度搜索" spellcheck="false" autocomplete="off"><button type="submit" title="百度搜索" aria-label="百度搜索"></button></form>
+<div id="progress"><i></i></div>
+</header>
+<div id="find" hidden><input id="findText" placeholder="在页面中查找" spellcheck="false"><span id="findCount"></span><button id="findPrev" title="上一个">↑</button><button id="findNext" title="下一个">↓</button><button id="findClose" title="关闭 · Esc">✕</button></div>
+<main id="home">
+<div class="homeBox">
+<div class="logo">✦</div>
+<h1 id="homeTitle">新建网页</h1>
+<form id="homeForm"><input id="homeInput" placeholder="输入网址，或输入文字用百度搜索" spellcheck="false" autocomplete="off" autofocus></form>
+<p>此窗口使用该成员的登录状态</p>
+</div>
+</main>
+<script src="browser.js"></script>
+</body></html>

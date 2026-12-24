@@ -230,11 +230,11 @@ async function saveImage(wc,srcURL){
   dialog.showErrorBox('图片另存为','保存失败：'+(e&&e.message?e.message:e)+'\n图片地址：'+String(srcURL).slice(0,200))
  }
 }
-function contextMenu(wc,p){
+function contextMenu(wc,p,member=null){
  const f=p.editFlags||{},items=[]
  const sep=()=>{if(items.length&&items[items.length-1].type!=='separator')items.push({type:'separator'})}
  if(p.linkURL){
-   items.push({label:'在浏览器中打开链接',click:()=>{if(/^https?:\/\//i.test(p.linkURL))shell.openExternal(p.linkURL)}})
+   items.push({label:'在内部浏览器中打开链接',click:()=>{if(member&&/^https?:\/\//i.test(p.linkURL))openBrowser(member,p.linkURL)}})
    items.push({label:'复制链接地址',click:()=>clipboard.writeText(p.linkURL)})
    sep()
  }
@@ -280,7 +280,7 @@ function contextMenu(wc,p){
   }
  }
 }
-function attachContextMenu(wc){wc.on('context-menu',(_e,p)=>contextMenu(wc,p))}
+function attachContextMenu(wc,member=null){wc.on('context-menu',(_e,p)=>contextMenu(wc,p,member))}
 function fit(){
   if(!active)return
   const [width,height]=win.getContentSize()
@@ -307,9 +307,9 @@ function select(m,login=false){
    views.set(id,v)
    const wc=v.webContents
    attach(m,wc)
-   restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}),false,true)
+   restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}),false,true,u=>openBrowser(m,u))
    wc.on('before-input-event',shortcut)
-   attachContextMenu(wc)
+   attachContextMenu(wc,m)
    wc.on('page-title-updated',(_e,title)=>{
      const hit=String(title).match(/\((\d+)\)/)
      if(hit){titleCounts.add(id);if(id!==activeId)notify(id,{unread:Math.min(99,Number(hit[1]))})}
@@ -368,6 +368,17 @@ async function handle(d){
    for(const m of members.values())if(!d.id||d.id===m.id)request(m,'manual')
    return true
  }
+ if(d.op==='memberMenu'||d.op==='browser'){
+   const mm=members.get(d.id)
+   if(!mm||mm.hidden)throw Error()
+   if(d.op==='browser'){openBrowser(mm);return true}
+   Menu.buildFromTemplate([
+     {label:'以成员身份新建网页',click:()=>openBrowser(mm)},
+     {type:'separator'},
+     {label:'打开账号页',click:()=>{select(mm);notify(mm.id,{unread:0})}}
+   ]).popup({window:win})
+   return true
+ }
  const m=members.get(d.id)
  if(!m||m.hidden&&!['restore','forget'].includes(d.op))throw Error()
  switch(d.op){
@@ -397,6 +408,97 @@ async function handle(d){
  }
  return true
 }
+
+// ===== 内部浏览器:每成员独立窗口,共用成员 session partition 继承登录态 =====
+const browserWindows=new Map() // shell webContents id -> {win,view,member,findOpen}
+const browserUrl=pathToFileURL(path.join(__dirname,'browser.html')).href
+function resolveInput(text){
+ const t=String(text||'').trim()
+ if(!t)return null
+ if(/^https?:\/\//i.test(t))return t
+ if(/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/\S*)?$/i.test(t))return 'http://'+t
+ if(/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/\S*)?$/.test(t))return 'http://'+t
+ if(!/\s/.test(t)&&/^[^\s]+\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(t))return 'https://'+t
+ return 'https://www.baidu.com/s?wd='+encodeURIComponent(t)
+}
+function memberLabel(m){
+ const list=[...members.values()].filter(x=>!x.hidden)
+ const i=list.findIndex(x=>x.id===m.id)
+ const def='成员'+String.fromCharCode(65+(i<0?list.length:i))
+ return (!m.alias||m.alias==='主 Muse'||m.alias==='待登录账号'||/^成员\s*[A-Z]$/.test(m.alias))?def:m.alias
+}
+function openBrowser(m,url){
+ if(closing||!m||m.hidden)return null
+ const bw=new BrowserWindow({width:1180,height:820,minWidth:640,minHeight:480,title:'新建网页 · '+memberLabel(m),
+   icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
+   webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs')}})
+ bw.removeMenu()
+ const view=new WebContentsView({webPreferences:prefs(m.partition)})
+ const entry={win:bw,view,member:m,findOpen:false,hasPage:!!url}
+ browserWindows.set(bw.webContents.id,entry)
+ const wc=view.webContents
+ const send=state=>{if(!bw.isDestroyed())bw.webContents.send('browser-state',state)}
+ const navState=()=>{
+   const nav=wc.navigationHistory
+   send({url:wc.getURL()==='about:blank'?'':wc.getURL(),hasPage:entry.hasPage,
+     canBack:nav?nav.canGoBack():wc.canGoBack(),canForward:nav?nav.canGoForward():wc.canGoForward()})
+ }
+ const fitBrowser=()=>{
+   if(bw.isDestroyed())return
+   const [w,h]=bw.getContentSize()
+   view.setBounds({x:0,y:52,width:w,height:Math.max(0,h-52)})
+ }
+ bw.contentView.addChildView(view)
+ fitBrowser()
+ bw.on('resize',fitBrowser)
+ wc.setWindowOpenHandler(({url:u})=>{
+   if(/^(blob:|data:)/i.test(u||'')){try{wc.downloadURL(u)}catch{};return {action:'deny'}}
+   if(/^https?:\/\//i.test(u||''))openBrowser(m,u)
+   return {action:'deny'}
+ })
+ attachContextMenu(wc,m)
+ wc.on('page-title-updated',(_e,title)=>{if(!bw.isDestroyed())bw.setTitle((title||'网页')+' · '+memberLabel(m))})
+ wc.on('did-start-loading',()=>send({loading:true}))
+ wc.on('did-stop-loading',()=>{send({loading:false});navState()})
+ wc.on('did-navigate',navState)
+ wc.on('did-navigate-in-page',navState)
+ wc.on('found-in-page',(_e,r)=>send({findResult:{active:r.activeMatchOrdinal,matches:r.matches}}))
+ wc.on('before-input-event',(e,k)=>{
+   if(k.type!=='keyDown')return
+   const code=k.code
+   if(k.control&&code==='KeyF'){e.preventDefault();send({focusFind:true})}
+   else if(k.control&&code==='KeyL'){e.preventDefault();send({focusAddress:true})}
+   else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();wc.reload()}
+   else if(k.alt&&code==='ArrowLeft'){e.preventDefault();wc.navigationHistory?.canGoBack()&&wc.navigationHistory.goBack()}
+   else if(k.alt&&code==='ArrowRight'){e.preventDefault();wc.navigationHistory?.canGoForward()&&wc.navigationHistory.goForward()}
+ })
+ bw.on('closed',()=>{browserWindows.delete(bw.webContents.id);if(!wc.isDestroyed())wc.close()})
+ bw.loadURL(browserUrl).catch(()=>{})
+ if(url){entry.hasPage=true;wc.loadURL(url).catch(()=>{})}
+ else wc.loadURL('about:blank').catch(()=>{})
+ return bw
+}
+ipcMain.handle('browser',async(e,d)=>{
+ const entry=browserWindows.get(e.sender.id)
+ if(!entry||e.senderFrame!==e.sender.mainFrame||e.senderFrame.url!==browserUrl)throw Error()
+ const {win:bw,view,member:m}=entry,wc=view.webContents
+ const send=state=>{if(!bw.isDestroyed())bw.webContents.send('browser-state',state)}
+ const nav=wc.navigationHistory
+ switch(d.op){
+  case 'ready':send({member:memberLabel(m),url:entry.hasPage?wc.getURL():'',hasPage:entry.hasPage,loading:wc.isLoading(),
+    canBack:nav?nav.canGoBack():false,canForward:nav?nav.canGoForward():false});return true
+  case 'go':{const u=resolveInput(d.text);if(!u)return false;entry.hasPage=true;send({hasPage:true,url:u});wc.loadURL(u).catch(()=>{});wc.focus();return true}
+  case 'search':{const u='https://www.baidu.com/s?wd='+encodeURIComponent(String(d.text||'').trim());entry.hasPage=true;send({hasPage:true,url:u});wc.loadURL(u).catch(()=>{});wc.focus();return true}
+  case 'back':if(nav?.canGoBack())nav.goBack();return true
+  case 'forward':if(nav?.canGoForward())nav.goForward();return true
+  case 'reload':wc.reload();return true
+  case 'stop':wc.stop();return true
+  case 'find':wc.findInPage(String(d.text||''),{forward:d.forward!==false,findNext:false});return true
+  case 'findStop':wc.stopFindInPage('clearSelection');return true
+  case 'findBar':entry.findOpen=!!d.open;return true
+  default:throw Error()
+ }
+})
 const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#eef0fa'}:{color:'#fcfcfc',symbolColor:'#33374b'}
 app.on('second-instance',()=>{if(win){win.restore();win.focus()}})
 app.whenReady().then(async()=>{

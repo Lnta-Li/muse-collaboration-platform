@@ -1,4 +1,4 @@
-# 多AI协作平台 免安装发行版打包脚本
+﻿# 多AI协作平台 免安装发行版打包脚本
 # 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.3]
 param([string]$Version = 'V1.3')
 $ErrorActionPreference = 'Stop'
@@ -35,7 +35,7 @@ New-Item -ItemType Directory -Path $app -Force | Out-Null
 $files = @(
   'workbench.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
   'sessions.cjs','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
-  'workspace.html','workspace.css','workspace.js','settings.js'
+  'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs'
 )
 foreach ($f in $files) {
   $src = Join-Path $desktop $f

@@ -117,6 +117,7 @@ function drawTabs(){
    if(!n){
      n=node(nav,'div','','tab')
      const b=btn(n,'',()=>show(id))
+     n.oncontextmenu=e=>{e.preventDefault();call('memberMenu',{id}).catch(()=>{})}
      node(b,'i','','avatar');node(b,'span');node(b,'i','','badge')
      if(!member(id).main)btn(n,'关闭标签',()=>closeTab(id),'close')
      tabs.set(id,n)
@@ -176,6 +177,7 @@ function metric(box,label,cls,id){
 }
 function buildCard(id){
  const art=node(grid,'article'),head=node(art,'div','','identity')
+ art.oncontextmenu=e=>{e.preventDefault();call('memberMenu',{id}).catch(()=>{})}
  const pic=node(head,'div','','avatar'),text=node(head,'div','','idtext')
  const title=node(text,'h2'),subtitle=node(text,'small'),badge=node(head,'span','','badge')
  const week=metric(art,'免费周额度','week',id),extra=metric(art,'额外使用额度','bonus',id),film=metric(art,'视频生成','video',id)
