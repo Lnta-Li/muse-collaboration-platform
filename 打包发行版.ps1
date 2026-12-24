@@ -21,7 +21,7 @@ New-Item -ItemType Directory -Path $out -Force | Out-Null
 # 1. Electron 本体
 Copy-Item -Path (Join-Path $dist '*') -Destination $out -Recurse -Force
 # exe 改名
-Rename-Item -LiteralPath (Join-Path $out 'electron.exe') -NewName '多AI协作平台.exe'
+if (Test-Path (Join-Path $out '多AI协作平台.exe')) { Remove-Item -LiteralPath (Join-Path $out 'electron.exe') -Force } else { Rename-Item -LiteralPath (Join-Path $out 'electron.exe') -NewName '多AI协作平台.exe' }
 # 删除默认应用，换成我们的 app
 Remove-Item -LiteralPath (Join-Path $out 'resources\default_app.asar') -Force -ErrorAction SilentlyContinue
 # locales 只保留中文和英文，减小体积
