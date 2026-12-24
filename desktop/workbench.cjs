@@ -55,7 +55,7 @@ const titleCounts=new Set()
 const loginFixture=test?pathToFileURL(path.join(__dirname,'login-test.html')).href:null
 const safe={sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
 function notify(id,state){
- if(win&&!win.isDestroyed())win.webContents.send('workspace',id,state)
+ if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace',id,state)
 }
 function snapshot(m){
  const {video:v,...info}=m.snapshot
@@ -221,7 +221,7 @@ async function saveImage(wc,srcURL){
    if(/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(base))name=base
   }catch{}
   let dir;try{dir=app.getPath('pictures')}catch{try{dir=app.getPath('downloads')}catch{dir=app.getPath('home')}}
-  const r=await dialog.showSaveDialog(win,{title:'图片另存为',defaultPath:path.join(dir,name),
+  const r=await dialog.showSaveDialog(...(win&&!win.isDestroyed()?[win]:[]),{title:'图片另存为',defaultPath:path.join(dir,name),
    filters:[{name:'图片',extensions:[ext]},{name:'所有文件',extensions:['*']}]})
   if(r.canceled||!r.filePath)return
   fs.writeFileSync(r.filePath,buf)
@@ -231,6 +231,7 @@ async function saveImage(wc,srcURL){
  }
 }
 function contextMenu(wc,p,member=null){
+ if(!wc||wc.isDestroyed())return
  const f=p.editFlags||{},items=[]
  const sep=()=>{if(items.length&&items[items.length-1].type!=='separator')items.push({type:'separator'})}
  if(p.linkURL){
@@ -268,9 +269,10 @@ function contextMenu(wc,p,member=null){
  }
  while(items.length&&items[items.length-1].type==='separator')items.pop()
  if(items.length){
-  const owner=(win&&!win.isDestroyed())?win:BrowserWindow.fromWebContents(wc)
+  let owner=(win&&!win.isDestroyed())?win:BrowserWindow.fromWebContents(wc)
+   if(owner&&owner.isDestroyed())owner=undefined
   const menu=Menu.buildFromTemplate(items)
-  const opts={window:owner,x:p.x,y:p.y+(owner&&wc!==owner.webContents?42:0)}
+  const opts={window:owner,x:p.x,y:p.y+(owner&&!owner.webContents.isDestroyed()&&wc!==owner.webContents?42:0)}
   if(p.frame)opts.frame=p.frame
   if(p.menuSourceType)opts.sourceType=p.menuSourceType
   try{menu.popup(opts)}
@@ -282,7 +284,7 @@ function contextMenu(wc,p,member=null){
 }
 function attachContextMenu(wc,member=null){wc.on('context-menu',(_e,p)=>contextMenu(wc,p,member))}
 function fit(){
-  if(!active)return
+  if(!active||!win||win.isDestroyed())return
   const [width,height]=win.getContentSize()
   active.setBounds({x:0,y:42,width,height:Math.max(0,height-42)})
 }
@@ -297,7 +299,7 @@ function closeView(id){
  if(!v)return
  if(v===active)hide()
  views.delete(id)
- if(!v.webContents.isDestroyed())v.webContents.close()
+ try{if(!v.webContents.isDestroyed())v.webContents.close()}catch{}
 }
 function select(m,login=false){
  const id=m.id
@@ -327,9 +329,9 @@ function select(m,login=false){
  if(!ui.opened.includes(id))ui.opened.push(id)
  saveUi(true)
  notify(id,{unread:0})
- win.contentView.addChildView(active)
+ if(win&&!win.isDestroyed())win.contentView.addChildView(active)
  fit()
- active.webContents.focus()
+ if(!active.webContents.isDestroyed())active.webContents.focus()
 }
 function model(){
  const list=[...members.values()]
@@ -363,7 +365,7 @@ async function handle(d){
    return true
  }
  if(d.op==='center'){hide();ui.mode=true;saveUi(true);return true}
- if(d.op==='reload'){active?.webContents.reload();return true}
+ if(d.op==='reload'){if(active&&!active.webContents.isDestroyed())active.webContents.reload();return true}
  if(d.op==='refresh'){
    for(const m of members.values())if(!d.id||d.id===m.id)request(m,'manual')
    return true
@@ -376,7 +378,7 @@ async function handle(d){
      {label:'以成员身份新建网页',click:()=>openBrowser(mm)},
      {type:'separator'},
      {label:'打开账号页',click:()=>{select(mm);notify(mm.id,{unread:0})}}
-   ]).popup({window:win})
+   ]).popup(win&&!win.isDestroyed()?{window:win}:{})
    return true
  }
  const m=members.get(d.id)
@@ -435,16 +437,18 @@ function openBrowser(m,url){
  bw.removeMenu()
  const view=new WebContentsView({webPreferences:prefs(m.partition)})
  const entry={win:bw,view,member:m,findOpen:false,hasPage:!!url}
- browserWindows.set(bw.webContents.id,entry)
+ const shellId=bw.webContents.id
+ browserWindows.set(shellId,entry)
  const wc=view.webContents
- const send=state=>{if(!bw.isDestroyed())bw.webContents.send('browser-state',state)}
+ const send=state=>{if(!bw.isDestroyed()&&!bw.webContents.isDestroyed())bw.webContents.send('browser-state',state)}
  const navState=()=>{
+   if(wc.isDestroyed())return
    const nav=wc.navigationHistory
    send({url:wc.getURL()==='about:blank'?'':wc.getURL(),hasPage:entry.hasPage,
      canBack:nav?nav.canGoBack():wc.canGoBack(),canForward:nav?nav.canGoForward():wc.canGoForward()})
  }
  const fitBrowser=()=>{
-   if(bw.isDestroyed())return
+   if(bw.isDestroyed()||wc.isDestroyed())return
    const [w,h]=bw.getContentSize()
    view.setBounds({x:0,y:52,width:w,height:Math.max(0,h-52)})
  }
@@ -464,7 +468,7 @@ function openBrowser(m,url){
  wc.on('did-navigate-in-page',navState)
  wc.on('found-in-page',(_e,r)=>send({findResult:{active:r.activeMatchOrdinal,matches:r.matches}}))
  wc.on('before-input-event',(e,k)=>{
-   if(k.type!=='keyDown')return
+   if(wc.isDestroyed()||k.type!=='keyDown')return
    const code=k.code
    if(k.control&&code==='KeyF'){e.preventDefault();send({focusFind:true})}
    else if(k.control&&code==='KeyL'){e.preventDefault();send({focusAddress:true})}
@@ -472,7 +476,7 @@ function openBrowser(m,url){
    else if(k.alt&&code==='ArrowLeft'){e.preventDefault();wc.navigationHistory?.canGoBack()&&wc.navigationHistory.goBack()}
    else if(k.alt&&code==='ArrowRight'){e.preventDefault();wc.navigationHistory?.canGoForward()&&wc.navigationHistory.goForward()}
  })
- bw.on('closed',()=>{browserWindows.delete(bw.webContents.id);if(!wc.isDestroyed())wc.close()})
+ bw.on('closed',()=>{browserWindows.delete(shellId);try{if(!wc.isDestroyed())wc.close()}catch{}})
  bw.loadURL(browserUrl).catch(()=>{})
  if(url){entry.hasPage=true;wc.loadURL(url).catch(()=>{})}
  else wc.loadURL('about:blank').catch(()=>{})
@@ -482,7 +486,8 @@ ipcMain.handle('browser',async(e,d)=>{
  const entry=browserWindows.get(e.sender.id)
  if(!entry||e.senderFrame!==e.sender.mainFrame||e.senderFrame.url!==browserUrl)throw Error()
  const {win:bw,view,member:m}=entry,wc=view.webContents
- const send=state=>{if(!bw.isDestroyed())bw.webContents.send('browser-state',state)}
+ if(bw.isDestroyed()||wc.isDestroyed())return false
+ const send=state=>{if(!bw.isDestroyed()&&!bw.webContents.isDestroyed())bw.webContents.send('browser-state',state)}
  const nav=wc.navigationHistory
  switch(d.op){
   case 'ready':send({member:memberLabel(m),url:entry.hasPage?wc.getURL():'',hasPage:entry.hasPage,loading:wc.isLoading(),
@@ -500,7 +505,7 @@ ipcMain.handle('browser',async(e,d)=>{
  }
 })
 const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#eef0fa'}:{color:'#fcfcfc',symbolColor:'#33374b'}
-app.on('second-instance',()=>{if(win){win.restore();win.focus()}})
+app.on('second-instance',()=>{if(win&&!win.isDestroyed()){win.restore();win.focus()}})
 app.whenReady().then(async()=>{
  vault=new Vault(home,safeStorage)
  db=new Accounts(home)
@@ -510,7 +515,7 @@ app.whenReady().then(async()=>{
  win=new BrowserWindow({width:1360,height:900,...wb,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
     webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs')}})
  if(ui.window?.maximized)win.maximize()
- nativeTheme.on('updated',()=>{if(!closing)win.setTitleBarOverlay(colors())})
+ nativeTheme.on('updated',()=>{if(!closing&&win&&!win.isDestroyed())win.setTitleBarOverlay(colors())})
  win.removeMenu()
  win.on('resize',()=>{fit();captureUi();saveUi()})
  win.on('move',()=>{captureUi();saveUi()})
@@ -522,9 +527,9 @@ app.whenReady().then(async()=>{
  win.on('close',()=>{captureUi();saveUi(true);closing=true;runner.stop()})
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
- win.on('closed',()=>{for(const id of views.keys())closeView(id);db.close();app.quit()})
+ win.on('closed',()=>{for(const id of [...views.keys()])closeView(id);try{db.close()}catch{};app.quit()})
  ipcMain.handle('desk',async(e,d)=>{
-   if(e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame||e.senderFrame.url!==url)throw Error()
+   if(closing||!win||win.isDestroyed()||win.webContents.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame||e.senderFrame.url!==url)throw Error()
    try{return await handle(d)}catch{return {error:true}}
  })
  await win.loadURL(url)

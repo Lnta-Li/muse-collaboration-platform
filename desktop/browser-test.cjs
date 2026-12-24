@@ -55,6 +55,31 @@ fs.writeFileSync(path.join(home,'.isolated-test'),'')
   const countAfter=await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)
   console.log('EXTERNAL window.open windows',countBefore,'->',countAfter)
   assert(countAfter===countBefore+1,'external link opens internal browser, not system')
-  console.log('PASS browser window, navigation, baidu search, partition inheritance, external internal')
+  // 关窗回归:关闭所有内部浏览器窗口不得报 Object has been destroyed
+ const mainErrors=[]
+ electron.process().stderr.on('data',d=>mainErrors.push(String(d)))
+ electron.process().stdout.on('data',d=>mainErrors.push(String(d)))
+ await electron.evaluate(async({BrowserWindow})=>{
+   for(const w of BrowserWindow.getAllWindows().filter(x=>x.webContents.getURL().includes('browser.html')))w.close()
+   await new Promise(r=>setTimeout(r,1500))
+ })
+ const afterClose=await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)
+ console.log('CLOSE windows',countAfter,'->',afterClose)
+ assert(afterClose===before,'browser windows closed cleanly')
+ // 加载中立刻关窗
+ await p.evaluate(async()=>{const m=await desk.command({op:'accounts'});await desk.command({op:'browser',id:m.members[0].id})})
+ await p.waitForTimeout(300)
+ await electron.evaluate(async({BrowserWindow})=>{
+   const w=BrowserWindow.getAllWindows().find(x=>x.webContents.getURL().includes('browser.html'))
+   if(w){w.contentView.children[0].webContents.loadURL('https://example.com/').catch(()=>{});w.close()}
+   await new Promise(r=>setTimeout(r,1500))
+ })
+ const afterFastClose=await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().length)
+ console.log('FAST CLOSE windows ->',afterFastClose)
+ assert(afterFastClose===before,'close during load clean')
+ assert(!mainErrors.join('').includes('Object has been destroyed'),'no destroyed-object error: '+mainErrors.join(''))
+ // 主窗口仍可用
+ await p.locator('nav .chosen').waitFor()
+ console.log('PASS browser window, navigation, baidu search, partition inheritance, external internal, close regression')
  }finally{await electron.close().catch(()=>{});fs.rmSync(home,{recursive:true,force:true})}
 })().catch(e=>{console.error(e);process.exit(1)})
