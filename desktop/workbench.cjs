@@ -8,6 +8,7 @@ const test=process.argv.includes('--ui-test')
 const home=test?process.env.LAB_HOME:path.join(process.env.LOCALAPPDATA,'MuseCollaborationLab','v1')
 if(test && !fs.existsSync(path.join(home,'.isolated-test')))throw Error('Test profile required')
 fs.mkdirSync(home,{recursive:true})
+initPermissions(home)
 app.setPath('userData',home)
 app.setPath('sessionData',home)
 app.setAppLogsPath(path.join(home,'logs'))
@@ -16,7 +17,7 @@ app.enableSandbox()
 if(!app.requestSingleInstanceLock()){app.quit();return}
 const url=pathToFileURL(path.join(__dirname,'workspace.html')).href
 const {Accounts}=require('./accounts.cjs')
-const {prefs,restrict,isMuse}=require('./sessions.cjs')
+const {prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}=require('./sessions.cjs')
 const {read,portrait}=require('./reader.cjs')
 const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
@@ -338,6 +339,13 @@ function model(){
 async function handle(d){
  if(d.op==='accounts')return model()
  if(d.op==='vault')return vault.state()
+ if(d.op==='permissions')return getPermissions()
+ if(d.op==='permission')return setPermission(d.key,d.value)
+ if(d.op==='privacySettings'){
+   const pages={privacy:'ms-settings:privacy',microphone:'ms-settings:privacy-microphone',camera:'ms-settings:privacy-webcam',location:'ms-settings:privacy-location'}
+   if(!pages[d.page])throw Error()
+   await shell.openExternal(pages[d.page]);return true
+ }
  if(d.op==='add'){
    const m=db.add(d.alias)
    members.set(m.id,m)

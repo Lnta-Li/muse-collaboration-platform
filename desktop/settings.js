@@ -171,6 +171,35 @@ async function settings(){
      })
    }
  }
+ const perms=await call('permissions').catch(()=>null)
+ if(perms){
+   node(fields,'h3','隐私与权限','permTitle')
+   node(fields,'small','默认全部开启，关掉后立即生效（正在用麦克风/摄像头的页面需刷新）。定位还受 Windows 系统开关控制。')
+   const defs=[
+     ['microphone','麦克风','语音输入、语音对话'],
+     ['camera','摄像头','视频通话、拍照上传'],
+     ['geolocation','定位','网页获取当前位置'],
+     ['notifications','通知','网页推送通知'],
+     ['clipboard','剪贴板','复制粘贴、粘贴图片'],
+     ['screen','屏幕共享','分享屏幕画面'],
+     ['midi','MIDI','MIDI 设备与 SysEx'],
+     ['devices','USB / 串口 / HID / 蓝牙','网页连接外设'],
+     ['display','全屏与指针锁定','全屏、鼠标锁定、窗口管理等']
+   ]
+   for(const [key,label,desc] of defs){
+     const row=node(fields,'div','','permRow')
+     const text=node(row,'div','','permText')
+     node(text,'b',label)
+     node(text,'small',desc)
+     const toggle=node(row,'input','','permToggle')
+     toggle.type='checkbox';toggle.checked=!!perms[key];toggle.setAttribute('aria-label',label)
+     toggle.onchange=()=>run(async()=>{
+       try{await call('permission',{key,value:toggle.checked})}
+       catch{toggle.checked=!toggle.checked;fail('权限保存失败，请重试。')}
+     })
+   }
+   action('打开 Windows 隐私设置',()=>call('privacySettings',{page:'privacy'}))
+ }
  node(fields,'small','只保存你明确同意加入的账号密码，不读取浏览器存储。')
  node(fields,'small','成员协作请使用官方页面中的 Muse Network。')
 }

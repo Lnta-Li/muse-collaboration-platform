@@ -1,5 +1,5 @@
 'use strict'
-const {session,dialog,shell,app,BrowserWindow}=require('electron')
+const {session,dialog,shell,app,BrowserWindow,desktopCapturer}=require('electron')
 const path=require('node:path'),fs=require('node:fs')
 const origins=['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://www.facebook.com','https://www.instagram.com','https://auth.meta.com']
 const stores=new Map()
@@ -27,14 +27,71 @@ function onDownload(_e,item,wc){
     }
   })
 }
+// 隐私权限:默认全部放行(yo 要求),设置页可逐项关闭,持久化到数据目录 permissions.json
+const PERMISSION_DEFAULTS={microphone:true,camera:true,geolocation:true,notifications:true,clipboard:true,screen:true,midi:true,devices:true,display:true}
+let permissionState={...PERMISSION_DEFAULTS},permissionFile=null
+function initPermissions(home){
+  permissionFile=path.join(home,'permissions.json')
+  try{
+    const saved=JSON.parse(fs.readFileSync(permissionFile,'utf8'))
+    for(const k of Object.keys(PERMISSION_DEFAULTS))if(typeof saved[k]==='boolean')permissionState[k]=saved[k]
+  }catch{}
+}
+function getPermissions(){return {...permissionState}}
+function setPermission(key,value){
+  if(!(key in PERMISSION_DEFAULTS)||typeof value!=='boolean')throw Error('bad permission')
+  permissionState[key]=value
+  if(permissionFile){
+    const tmp=permissionFile+'.tmp'
+    fs.writeFileSync(tmp,JSON.stringify(permissionState,null,2))
+    fs.renameSync(tmp,permissionFile)
+  }
+  return getPermissions()
+}
+function mediaAllowed(details){
+  const types=(details&&details.mediaTypes)||(details&&details.mediaType?[details.mediaType]:[])
+  if(!types.length)return permissionState.microphone||permissionState.camera
+  return types.every(t=>t==='audio'?permissionState.microphone:t==='video'?permissionState.camera:false)
+}
+function permissionAllowed(p,details){
+  if(typeof p!=='string')return false
+  if(p.startsWith('clipboard'))return permissionState.clipboard
+  switch(p){
+    case 'media':return mediaAllowed(details)
+    case 'audioCapture':return permissionState.microphone
+    case 'videoCapture':return permissionState.camera
+    case 'geolocation':return permissionState.geolocation
+    case 'notifications':return permissionState.notifications
+    case 'display-capture':return permissionState.screen
+    case 'midi':case 'midiSysex':return permissionState.midi
+    case 'hid':case 'serial':case 'usb':case 'bluetooth':return permissionState.devices
+    case 'pointerLock':case 'fullscreen':case 'keyboardLock':case 'window-management':
+    case 'local-fonts':case 'idle-detection':case 'storage-access':case 'top-level-storage-access':
+      return permissionState.display
+    default:return false
+  }
+}
+function installPermissions(s){
+  s.setPermissionRequestHandler((_w,p,done,details)=>done(permissionAllowed(p,details)))
+  s.setPermissionCheckHandler((_w,p,_origin,details)=>permissionAllowed(p,details))
+  s.setDevicePermissionHandler((_w,details)=>permissionAllowed(details&&details.deviceType,details))
+  s.on('select-hid-device',(e,details,callback)=>{e.preventDefault();callback(permissionState.devices&&details.deviceList&&details.deviceList[0]?details.deviceList[0].deviceId:'')})
+  s.on('select-serial-port',(e,details,callback)=>{e.preventDefault();callback(permissionState.devices&&details.portList&&details.portList[0]?details.portList[0].portId:'')})
+  s.on('select-usb-device',(e,details,callback)=>{e.preventDefault();callback(permissionState.devices&&details.deviceList&&details.deviceList[0]?details.deviceList[0].deviceId:'')})
+  s.setDisplayMediaRequestHandler(async(_req,callback)=>{
+    if(!permissionState.screen)return callback({})
+    try{
+      const sources=await desktopCapturer.getSources({types:['screen']})
+      callback(sources[0]?{video:sources[0]}:{})
+    }catch{callback({})}
+  },{useSystemPicker:false})
+}
 function prefs(id){
   if(!stores.has(id)){
     const s=session.fromPartition(id)
     // muse.ai 按 UA 拦未知应用名(发行版 package.json 的 name/version 会进 UA,返回 4xx);统一成纯 Chrome UA
     s.setUserAgent(s.getUserAgent().replace(/\sElectron\/[\d.]+/,'').replace(/\s[^\s/]+\/[\d.]+(?=\sChrome\/)/,''))
-    const clipboardPerm=p=>typeof p==='string'&&p.startsWith('clipboard')
-    s.setPermissionRequestHandler((_w,p,done)=>done(clipboardPerm(p)))
-    s.setPermissionCheckHandler((_w,p)=>clipboardPerm(p))
+    installPermissions(s)
     if(!registered.has(s)){s.on('will-download',onDownload);registered.add(s)}
     stores.set(id,s)
   }
@@ -91,4 +148,4 @@ function isMuse(wc){
 
 
 
-module.exports={prefs,restrict,isMuse}
+module.exports={prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}
