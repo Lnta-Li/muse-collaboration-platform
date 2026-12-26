@@ -1,6 +1,6 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.4.0]
-param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.4.0')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.5.0]
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.5.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'
@@ -37,7 +37,7 @@ $app = Join-Path $out 'resources\app'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 $files = @(
   'workbench.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
-  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
+  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','menu.cjs','menu-preload.cjs','menu.html','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
   'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs'
 )
 foreach ($f in $files) {

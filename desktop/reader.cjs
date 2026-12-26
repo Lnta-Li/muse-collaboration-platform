@@ -63,7 +63,7 @@ async function profile(wc){
   return {}
 }
 
-function identity(){
+function identity(fixture){
   const visible=e=>e.getBoundingClientRect().width>0
   const account=document.querySelector('[data-testid="profile-name"],[data-testid="account-name"],[data-testid="muse-name"]')
   const raw=account&&visible(account)?account.innerText.trim():''
@@ -71,16 +71,16 @@ function identity(){
   const result={label,email:/^[^@\s]+@[^@\s]+$/.test(raw)?raw:''}
   const candidates=document.querySelectorAll('[role="img"][aria-label*="Muse"] :is(img,video[data-hatch-avatar-layer]), [data-hatch-avatar-interaction] :is(img,video[data-hatch-avatar-layer]), [data-testid="muse-avatar"] img')
   for(const image of candidates){
+    if(!fixture&&!image.currentSrc.startsWith('blob:'+location.origin+'/'))continue
     if(image.tagName!=='IMG'||!visible(image)||!image.naturalWidth||getComputedStyle(image).opacity==='0')continue
     const {x,y,width,height}=image.getBoundingClientRect()
     if(width<24||Math.abs(width-height)>3||x<0||y<0||x+width>innerWidth||y+height>innerHeight)continue
     const owner=image.closest('[role=img],[data-hatch-avatar-interaction],[data-testid="muse-avatar"]')
     if(!owner||width>240||owner.closest('[role=log],article')||[...document.querySelectorAll('dialog[open],[role=dialog]')].some(visible))continue
     if(!owner.contains(document.elementFromPoint(x+width/2,y+height/2))&&!owner.matches('[data-hatch-avatar-interaction]'))continue
-    result.rect={x:Math.ceil(x),y:Math.ceil(y),width:Math.floor(width-1),height:Math.floor(height-1)}
     try{
-      const canvas=document.createElement('canvas');canvas.width=canvas.height=96
-      canvas.getContext('2d').drawImage(image,0,0,96,96)
+      const canvas=document.createElement('canvas');canvas.width=canvas.height=128
+      const ctx=canvas.getContext('2d');ctx.imageSmoothingQuality='high';ctx.drawImage(image,0,0,128,128)
       result.avatar=canvas.toDataURL('image/png')
     }catch{}
     break
@@ -89,15 +89,8 @@ function identity(){
 }
 async function portrait(wc,fixture){
   if(!fixture&&!isMuse(wc))return {}
-  const probe=()=>wc.executeJavaScriptInIsolatedWorld(1001,[{code:'('+identity.toString()+')()'}])
-  const info=await probe()
-  if(info.rect&&!info.avatar&&!fixture&&isMuse(wc)){
-    const image=await wc.capturePage(info.rect,{stayHidden:true})
-    const after=await probe()
-    if(!image.isEmpty()&&isMuse(wc)&&JSON.stringify(after.rect)===JSON.stringify(info.rect)){
-      info.avatar=image.resize({width:96,height:96}).toDataURL()
-    }
-  }
+  const info=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'('+identity.toString()+')('+Boolean(fixture)+')'}])
+  if(!fixture&&!isMuse(wc))return {}
   return {avatar:info.avatar,name:info.label,email:info.email||''}
 }
 async function read(partition,fixture,job){
@@ -111,11 +104,6 @@ async function read(partition,fixture,job){
   if(job.identity&&!fixture){
     wc.ipc.on('still-portrait',(e,png)=>{
       if(e.senderFrame===wc.mainFrame&&isMuse(wc)&&typeof png==='string'&&png.startsWith('data:image/png;base64,')&&png.length<150000)ret.avatar=png
-    })
-    wc.ipc.on('still-visible',async e=>{
-      if(e.senderFrame!==wc.mainFrame||ret.avatar||!isMuse(wc))return
-      const info=await portrait(wc,false).catch(()=>({}))
-      if(!ret.avatar&&info.avatar)ret.avatar=info.avatar
     })
   }
   try{

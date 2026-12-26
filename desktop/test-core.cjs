@@ -7,6 +7,29 @@ const {remaining,result,video,WEEK}=require('./quota.cjs')
 const {due,interval,MIN,HOUR,queue}=require('./schedule.cjs')
 const {randomBytes}=require('node:crypto')
 const {Vault}=require('./vault.cjs')
+
+// Model the splash, an unrelated image, the hydrated portrait and late animation.
+{
+ const source=fs.readFileSync(path.join(__dirname,'portrait-preload.cjs'),'utf8')
+ const origin='https://muse.ai',captured=[]
+ for(const account of ['a','b']){
+   let load,painted
+   const document={
+     addEventListener(type,fn){if(type==='load')load=fn},
+     createElement:()=>({getContext:()=>({drawImage(img){painted=img.currentSrc}}),toDataURL:()=>painted})
+   }
+   require('node:vm').runInNewContext(source,{document,location:{origin},process:{isMainFrame:true},
+     setTimeout(){},require:()=>({ipcRenderer:{send:(_,data)=>captured.push(data)}})})
+   const image=(currentSrc,unrelated=false)=>load({target:{
+     tagName:'IMG',currentSrc,naturalWidth:1600,naturalHeight:1600,
+     closest:s=>s.includes('article')?unrelated:true,getBoundingClientRect:()=>({width:128,height:128})
+   }})
+   image(origin+'/splash');image('blob:'+origin+'/chat',true);image('blob:https://other.invalid/image')
+   image('blob:'+origin+'/'+account);image('blob:'+origin+'/late')
+ }
+ assert.deepEqual(captured,['blob:'+origin+'/a','blob:'+origin+'/b'])
+ console.log('PASS static Muse portraits ignore shared splash, unrelated and late layers')
+}
 const now=Date.now()
 async function suite(home){
  const {Downloads,unique,ordinary,filename}=require('./downloads.cjs')

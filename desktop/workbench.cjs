@@ -1,4 +1,5 @@
-const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,Menu,clipboard,shell}=require('electron')
+const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,clipboard,shell}=require('electron')
+const {popup}=require('./menu.cjs')
 const {nativeTheme,safeStorage}=require('electron')
 const {Vault,credentials}=require('./vault.cjs')
 const {signIn}=require('./signin.cjs')
@@ -107,7 +108,7 @@ function notify(id,state){
 function snapshot(m){
  const {video:v,...info}=m.snapshot
  const {seen,...publicVideo}=v||{}
- return {...info,video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:m.avatar}
+ return {...info,video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:m.snapshot.avatarKind==='muse-blob-v2'?m.avatar:null}
 }
 function update(m,q,avatar){
  if(closing||m.hidden)return
@@ -147,13 +148,14 @@ const runner=queue(async(id,job)=>{
    q.avatarChecked=now
    q.avatarFailures=avatar?0:(previous.avatarFailures||0)+1
  }
- if(avatar)q.avatarKind='still'
+ if(job.identity)q.portraitVersion=2
+ if(avatar)q.avatarKind='muse-blob-v2'
  update(m,q,avatar||(!changed?m.avatar:null))
 },notify)
 function request(m,reason){
  if(!m||m.hidden||closing)return
  const job=due(m,Date.now(),reason)
- if(!m.snapshot.avatarKind&&!m.snapshot.avatarFailures&&!runner.ids().includes(m.id))job.identity=true
+ if(m.snapshot.portraitVersion!==2&&!runner.ids().includes(m.id))job.identity=true
  runner.push(m.id,{...job,login:reason==='login'})
 }
 function schedule(){
@@ -338,18 +340,8 @@ function contextMenu(wc,p,member=null){
  }
  while(items.length&&items[items.length-1].type==='separator')items.pop()
  if(items.length){
-  const host=[...browserWindows.values()].find(b=>b.view.webContents===wc)
-  let owner=host?.win||win
-   if(owner&&owner.isDestroyed())owner=undefined
-  const menu=Menu.buildFromTemplate(items)
-  const opts={window:owner,x:p.x,y:p.y+(owner&&!owner.webContents.isDestroyed()&&wc!==owner.webContents?(host?host.view.getBounds().y:42):0)}
-  if(p.frame)opts.frame=p.frame
-  if(p.menuSourceType)opts.sourceType=p.menuSourceType
-  try{menu.popup(opts)}
-  catch(e){
-   console.error('context menu popup failed',e)
-   try{if(owner)owner.focus();menu.popup({window:owner})}catch(e2){console.error('context menu popup retry failed',e2)}
-  }
+  const host=[...browserWindows.values()].find(b=>b.view.webContents===wc||b.win.webContents===wc)
+  popup(host?.win||win,wc,items)
  }
 }
 function attachContextMenu(wc,member=null){wc.on('context-menu',(_e,p)=>contextMenu(wc,p,member))}
@@ -469,11 +461,12 @@ async function handle(d){
    const mm=members.get(d.id)
    if(!mm||mm.hidden)throw Error()
    if(d.op==='browser'){openBrowser(mm);return true}
-   Menu.buildFromTemplate([
-     {label:'以成员身份新建网页',click:()=>openBrowser(mm)},
+   popup(win,win.webContents,[
+     {label:'打开账号页',click:()=>activateMember(mm.id)},
+     {label:'刷新额度',click:()=>request(mm,'manual')},
      {type:'separator'},
-     {label:'打开账号页',click:()=>activateMember(mm.id)}
-   ]).popup(win&&!win.isDestroyed()?{window:win}:{})
+     {label:'以成员身份新建网页',click:()=>openBrowser(mm)}
+   ])
    return true
  }
  const m=members.get(d.id)
@@ -536,6 +529,7 @@ function openBrowser(m,url){
    icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs')}})
  bw.removeMenu()
+ attachContextMenu(bw.webContents)
  bw.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  bw.webContents.on('will-navigate',e=>e.preventDefault())
  const view=new WebContentsView({webPreferences:{...prefs(m.partition),preload:path.join(__dirname,'observe.cjs')}})

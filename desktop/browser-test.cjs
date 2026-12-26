@@ -39,6 +39,31 @@ async function check(){
     Notification.prototype.close=function(){if(this!==globalThis.testAlert)close.call(this)}
   },out)
   await click('协作中心')
+  const context=async locator=>{
+    const pending=electron.waitForEvent('window',{timeout:5000})
+    await locator.click({button:'right'})
+    const menu=await pending
+    await menu.locator('button').first().waitFor({timeout:4000})
+    assert.equal(await menu.locator('button:not(:has(svg path))').count(),0)
+    return async action=>{
+      const closed=menu.waitForEvent('close',{timeout:4000})
+      await action(menu).catch(e=>{if(!menu.isClosed())throw e})
+      await closed
+    }
+  }
+  const memberMenu=await context(p.locator('article').first())
+  await memberMenu(async menu=>{
+    await menu.keyboard.press('ArrowDown')
+    assert.equal(await menu.locator(':focus').innerText(),'打开账号页')
+    await menu.keyboard.press('Escape')
+  })
+  const editField=p.locator('#filter')
+  await editField.fill('sample')
+  const editMenu=await context(editField)
+  await editMenu(menu=>menu.getByRole('menuitem',{name:/全选/}).click())
+  await p.waitForFunction(()=>document.querySelector('#filter').selectionEnd-document.querySelector('#filter').selectionStart===6)
+  await editField.fill('')
+  console.log('PASS member menu icons, arrows, Escape, edit menu selection')
   await click('设置')
   await click('下载与保存位置')
   assert(await p.locator('#askSave').isChecked())
@@ -54,6 +79,8 @@ async function check(){
   assert(b,'browser shell loaded')
   b.setDefaultTimeout(8000)
   await b.locator('#homeInput').fill('offline.invalid')
+  const browserMenu=await context(b.locator('#homeInput'))
+  await browserMenu(menu=>menu.keyboard.press('Escape'))
   await b.locator('#homeInput').press('Enter')
   await b.waitForFunction(()=>document.getElementById('home').hidden&&!document.querySelector('#progress.on'))
   const inspect=()=>electron.evaluate(({BrowserWindow,session})=>{

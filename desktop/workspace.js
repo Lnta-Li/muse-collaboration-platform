@@ -1,8 +1,6 @@
 'use strict'
 const $=q=>document.querySelector(q), grid=$('#grid'),nav=$('nav')
 const icons={
- week:'M4 5h16v15H4zM4 10h16M8 3v4m8-4v4M8 14h3m-3 3h5',
- bonus:'M12 3 3 8l9 5 9-5-9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5',
  download:'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
  external:'M14 4h6v6M20 4 10 14M10 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5',
  settings:'M4 7h5m4 0h7M4 17h10m4 0h2 M13 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
@@ -10,7 +8,6 @@ const icons={
  plus:'M12 5v14M5 12h14',
  refresh:'M20 10a8 8 0 1 0-1 6 M20 4v6h-6',
  edit:'M15 5l4 4M4 20l5-1L21 7l-4-4L5 15Z',
- film:'M3 6h12v12H3z M15 10l6-3v10l-6-3',
  arrow:'M4 12h15m-6-6 6 6-6 6',
  close:'M6 6l12 12M18 6 6 18'
 }
@@ -182,32 +179,56 @@ async function center(){
  mode=true;$('main').hidden=false;drawTabs();render()
 }
 function metric(box,label,cls,id){
- const area=node(box,'div','','metric '+cls),row=node(area,'div','','row')
- const symbol=node(row,'i','','symbol');icon(symbol,cls==='video'?'film':cls,15)
- node(row,'span',label,'category')
- if(cls==='video')btn(row,'校正视频记录',()=>editVideo(id),'edit')
- const detail=node(row,'small')
- const value=node(row,'b'),hint=node(value,'em'),num=node(value,'span')
- const track=node(area,'div','','track'),bar=node(track,'i')
+ const area=node(box,'div','','metric '+cls)
+ const track=node(area,'div','','track')
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
+ svg.setAttribute('viewBox','0 0 100 100')
+ svg.setAttribute('aria-hidden','true')
+ const gradient=document.createElementNS(svg.namespaceURI,'linearGradient')
+ gradient.id='ring-'+cls+'-'+id
+ gradient.setAttribute('x2','85%');gradient.setAttribute('y2','100%')
+ for(const offset of ['0%','100%']){
+   const stop=document.createElementNS(svg.namespaceURI,'stop')
+   stop.setAttribute('offset',offset);gradient.append(stop)
+ }
+ svg.append(gradient)
+ const circle=()=>{
+   const c=document.createElementNS(svg.namespaceURI,'circle')
+   for(const [k,v] of Object.entries({cx:50,cy:50,r:45,pathLength:100}))c.setAttribute(k,v)
+   svg.append(c);return c
+ }
+ circle()
+ const bar=circle()
+ bar.setAttribute('stroke','url(#'+gradient.id+')')
+ track.append(svg)
+ const value=node(track,'b'),num=node(value,'span'),hint=node(value,'em')
+ const row=node(area,'div','','category')
+ node(row,'span',label)
+ const edit=cls==='video'?btn(area,'校正视频记录',()=>editVideo(id),'edit'):null
+ const detail=node(area,'small')
  track.setAttribute('role','progressbar');track.setAttribute('aria-label',label+'剩余')
  return (percent,source,description,tooltip='',stale=false)=>{
    const known=Number.isFinite(percent)
    hint.textContent=source
-   num.textContent=known?percent+'%':'未知'
+   num.textContent=known?String(percent):'未知'
+   if(known)node(num,'sup','%')
    area.classList.toggle('low',known&&percent<=15)
    area.classList.toggle('stale',stale)
    track.classList.toggle('unknown',!known)
    if(known)track.setAttribute('aria-valuenow',percent)
    else track.removeAttribute('aria-valuenow')
    track.setAttribute('aria-valuetext',[source,num.textContent,description].filter(Boolean).join(' '))
-   bar.style.width=(known?percent:0)+'%'
+   bar.style.strokeDasharray=Math.max(0,Math.min(100,percent||0))+' 100'
+   bar.style.visibility=known&&percent>0?'visible':'hidden'
+   track.classList.toggle('decimal',num.textContent.length>4)
    detail.textContent=description
-   area.title=tooltip||description
+   area.title=[description,tooltip].filter(Boolean).join(' · ')
+   if(edit)edit.title=area.title
  }
 }
 function resetLabel(text,at){
  const target=resetTarget(text,at)
- if(!target)return text?String(text):'未提供重置时间'
+ if(!target)return text?String(text):'重置时间未知'
  if(target.approx){
    const d=new Date(target.t),today=new Date()
    const days=Math.round((d.setHours(0,0,0,0)-today.setHours(0,0,0,0))/86400000)
@@ -235,7 +256,7 @@ function buildCard(id){
  return {art,paint(){
    const s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
-   avatar(pic,id);title.textContent=title.title=name(id)
+   avatar(pic,id);art.style.setProperty('--tone',String((list().findIndex(x=>x.id===id)*73+221)%360));title.textContent=title.title=name(id)
    subtitle.textContent=subtitle.title=accountName(id)+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=unread.get(id)?'新消息':label
    badge.className='badge '+(unread.get(id)?'new':color)
@@ -247,13 +268,13 @@ function buildCard(id){
    }
    observed('week',week,resetLabel(s.reset,s.weekAt||s.at),'免费周额度 · '+(s.reset||'重置时间未知'))
    const bonusReset=resetLabel(s.bonusReset,s.bonusAt||s.at)
-   observed('bonus',extra,s.balance?'余 '+s.balance:bonusReset,'额外使用额度 · '+bonusReset)
+   observed('bonus',extra,s.balance?s.balance:bonusReset,'额外使用额度 · '+bonusReset)
    const due=v.due||v.cycle&&v.cycle+604800000
    const expired=due&&now>=due
    const pct=expired?null:v.percent
    const origin=pct===0?(v.source==='auto'?'提示耗尽':'手动耗尽'):pct===100?'已确认':pct!=null?'估算':''
-   const info=expired?'到期待核实':v.seconds&&!v.start&&!v.capacity?'观测 '+Math.round(v.seconds)+' 秒 · 待校准':due?'约 '+remainText(due)+'后重置':v.confirmed?'可用，余量未知':'尚未校准'
-   film(pct,origin,info,[due?'预计重置 '+stamp(due):'',v.seconds?'累计观测 '+Math.round(v.seconds)+' 秒':'','点击铅笔校正视频记录'].filter(Boolean).join(' · '),!!expired)
+   const info=expired?'到期待核实':v.seconds&&!v.start&&!v.capacity?'观测 '+Math.round(v.seconds)+' 秒 · 待校准':due?'约 '+remainText(due)+'后重置':v.confirmed?'可用，余量未知':'待校准'
+   film(pct,origin,info,[due?'预计重置 '+stamp(due):'',v.seconds?'累计观测 '+Math.round(v.seconds)+' 秒':'','点击视频环校正记录'].filter(Boolean).join(' · '),!!expired)
    time.textContent=loading.has(id)?'正在刷新':s.at?(stale?'上次 ':'更新 ')+new Date(s.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'未同步'
    time.title=s.at?stamp(s.at):'尚无读数'
    refresh.disabled=loading.has(id)

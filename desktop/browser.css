@@ -4,7 +4,7 @@
 body{margin:0;background:var(--paper);color:var(--text);font:14px/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;overflow:hidden}
 button,input{font:inherit;color:inherit}
 header{height:52px;display:flex;align-items:center;gap:4px;background:var(--bar);border-bottom:1px solid var(--border);padding:0 10px;position:relative}
-header button{width:34px;height:34px;flex:none;border:none;border-radius:8px;background:none;cursor:pointer;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
+header button{width:34px;height:34px;flex:none;border:none;border-radius:50%;background:none;cursor:pointer;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
 header button:hover:not(:disabled){background:var(--hover)}
 header button:disabled{opacity:.4;cursor:default}
 form{display:flex;align-items:center}
@@ -24,12 +24,13 @@ input:focus{border-color:var(--accent);background:var(--sheet);box-shadow:0 0 0 
 #find span{color:var(--muted);font-size:12px;min-width:44px;text-align:center}
 #find button{width:30px;height:30px;border:none;border-radius:7px;background:none;cursor:pointer;color:var(--muted)}
 #find button:hover{background:var(--hover)}
-#failure,#home{height:calc(100vh - 52px);display:grid;place-items:center}
+#failure,#home{background:radial-gradient(ellipse at 15% 0%,#709eff1e,transparent 58%),radial-gradient(ellipse at 95% 65%,#b49aff20,transparent 55%);height:calc(100vh - 52px);display:grid;place-items:center}
 [hidden]{display:none}
 .homeBox{width:min(560px,88vw);text-align:center;padding-bottom:12vh}
-.logo{font-size:44px;color:var(--accent);line-height:1}
-h1{font-size:22px;margin:14px 0 22px;font-weight:650}
-#homeInput{height:48px;border-radius:24px;font-size:15px;padding:0 22px;box-shadow:0 2px 10px #24284d10}
+.logo{margin:auto;display:grid;place-items:center;width:70px;height:70px;background:var(--sheet);border-radius:22px;box-shadow:0 10px 35px #24386412;font-size:42px;color:var(--accent);line-height:1}
+h1{font-size:26px;letter-spacing:-.4px;margin:18px 0 28px;font-weight:650}
+#homeInput{height:54px;border-radius:27px;font-size:16px;padding:0 23px;background:var(--sheet);box-shadow:0 8px 34px #24284d10}
+#homeInput:focus{box-shadow:0 0 0 4px var(--tint),0 10px 36px #24284d10}
 #zoom{font-size:12px;width:46px}
 #start,#files,#zoomOut,#zoomIn{font-size:20px}
 #files.ongoing{background:var(--tint);color:var(--accent)}

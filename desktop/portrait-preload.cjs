@@ -16,13 +16,12 @@ if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai'].includes(locat
  const check=e=>{
    const image=e.target
    if(found||image.tagName!=='IMG'||!image.closest(scope)||image.closest('article,[role=log],[data-message-id]'))return
+   // The early HTTPS splash is shared across profiles. Only the hydrated Muse layer is personal.
+   if(!image.currentSrc.startsWith('blob:'+location.origin+'/'))return
    if(image.naturalWidth<80||Math.abs(image.naturalWidth-image.naturalHeight)>3)return
    const r=image.getBoundingClientRect()
    if(r.width<24||r.width>240||Math.abs(r.width-r.height)>3)return
-   try{send(image)}catch{
-     // A cross-origin layer may only be readable through the on-screen crop.
-     ipcRenderer.send('still-visible')
-   }
+   try{send(image)}catch{}
  }
  document.addEventListener('load',check,true)
  document.addEventListener('DOMContentLoaded',()=>{
