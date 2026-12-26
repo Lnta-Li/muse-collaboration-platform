@@ -14,11 +14,14 @@
 </button>
 <nav aria-label="已打开的账号"></nav>
 <button id="add" title="添加账号" aria-label="添加账号"></button><span id="loginStatus" role="status"></span><div class="drag"></div>
+<div id="pageFind" hidden><input aria-label="页内查找" placeholder="在网页中查找" maxlength="256" autocomplete="off"><small role="status"></small><button aria-label="上一个匹配">↑</button><button aria-label="下一个匹配">↓</button><button aria-label="关闭查找">×</button></div><button id="downloadBadge" title="查看下载 · Ctrl J" aria-label="查看下载" hidden></button>
 
 </header>
 <main hidden><section>
-<div class="heading"><h1>账号</h1><span id="total"></span><span id="sync" role="status"></span><button id="restore" hidden>已移除</button><button id="settings" class="iconBtn" title="设置 · 安全密码箱" aria-label="设置"></button><button id="reload" class="iconBtn" title="刷新全部额度" aria-label="刷新额度"></button><button id="create" class="primary">添加账号</button></div>
-<div id="grid"></div>
+<div class="heading"><h1>协作中心</h1><span id="total"></span><span id="sync" role="status"></span><input id="filter" type="search" placeholder="搜索账号" aria-label="搜索账号" autocomplete="off">
+<button id="restore" hidden>已移除</button><button id="downloads" class="iconBtn" title="下载 · Ctrl J" aria-label="下载"></button><button id="settings" class="iconBtn" title="设置 · 安全密码箱" aria-label="设置"></button><button id="reload" class="iconBtn" title="刷新全部额度" aria-label="刷新额度"></button><button id="create" class="primary">添加账号</button></div>
+<div class="guide">剩余额度<div role="group" aria-label="筛选账号"><button data-scope="all" aria-pressed="true">全部</button><button data-scope="unread" aria-pressed="false">未读</button><button data-scope="attention" aria-pressed="false">待处理</button></div></div>
+<div id="grid"></div><p id="empty" hidden>没有匹配的账号，可切换到“全部”或清空搜索</p>
 </section></main>
 <dialog aria-labelledby="caption"><form autocomplete="off"><div id="fields"></div>
 <div class="actions"><button id="cancel" type="button">取消</button><button id="ok" type="submit" class="primary">保存</button></div></form></dialog>

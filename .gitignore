@@ -19,3 +19,5 @@ Thumbs.db
 vault-v2.bin*
 permissions.json
 ui-state.json
+downloads.json
+desktop/*.err

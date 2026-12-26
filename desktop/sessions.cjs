@@ -1,33 +1,10 @@
 'use strict'
-const {session,dialog,shell,app,BrowserWindow,desktopCapturer}=require('electron')
+const {session,dialog,desktopCapturer}=require('electron')
 const path=require('node:path'),fs=require('node:fs')
 const origins=['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://www.facebook.com','https://www.instagram.com','https://auth.meta.com']
 const stores=new Map()
-const registered=new WeakSet() // 每个 session 只挂一次 will-download
-const handled=new WeakSet() // 同一个下载项只处理一次
-function downloadDir(){for(const k of ['downloads','documents','home']){try{const d=app.getPath(k);if(d&&fs.existsSync(d))return d}catch{}}return app.getPath('home')}
-function onDownload(_e,item,wc){
-  if(handled.has(item))return
-  handled.add(item)
-  const win=(wc&&!wc.isDestroyed()&&BrowserWindow.fromWebContents(wc))||BrowserWindow.getFocusedWindow()||BrowserWindow.getAllWindows()[0]
-  const name=item.getFilename()||'download'
-  const opts={title:'保存文件',defaultPath:path.join(downloadDir(),name)}
-  // 必须同步拿到路径并 setSavePath:异步弹框时回调已返回、路径未定,
-  // Electron 会按默认流程再弹一个保存框,表现为一次下载弹两次窗
-  let filePath
-  try{filePath=win&&!win.isDestroyed()?dialog.showSaveDialogSync(win,opts):dialog.showSaveDialogSync(opts)}catch{filePath=undefined}
-  if(!filePath){item.cancel();return}
-  item.setSavePath(filePath)
-  item.once('done',(_ev,state)=>{
-    const parent=win&&!win.isDestroyed()?win:undefined
-    if(state==='completed'){
-      dialog.showMessageBox(parent,{type:'info',title:'下载完成',message:'已保存到：'+filePath,buttons:['打开所在文件夹','确定'],defaultId:1,cancelId:1}).then(x=>{if(x.response===0)shell.showItemInFolder(filePath)}).catch(()=>{})
-    }else if(state!=='cancelled'){
-      dialog.showMessageBox(parent,{type:'error',title:'下载失败',message:'保存失败（'+state+'）：'+name,buttons:['确定']}).catch(()=>{})
-    }
-  })
-}
-// 隐私权限:默认全部放行,设置页可逐项关闭,持久化到数据目录 permissions.json
+let handleDownload
+function installDownloads(handler){handleDownload=handler}
 const PERMISSION_DEFAULTS={microphone:true,camera:true,geolocation:true,notifications:true,clipboard:true,screen:true,midi:true,devices:true,display:true}
 let permissionState={...PERMISSION_DEFAULTS},permissionFile=null
 function initPermissions(home){
@@ -39,13 +16,14 @@ function initPermissions(home){
 }
 function getPermissions(){return {...permissionState}}
 function setPermission(key,value){
-  if(!(key in PERMISSION_DEFAULTS)||typeof value!=='boolean')throw Error('bad permission')
-  permissionState[key]=value
+  if(!Object.hasOwn(PERMISSION_DEFAULTS,key)||typeof value!=='boolean')throw Error('bad permission')
+  const next={...permissionState,[key]:value}
   if(permissionFile){
     const tmp=permissionFile+'.tmp'
-    fs.writeFileSync(tmp,JSON.stringify(permissionState,null,2))
+    fs.writeFileSync(tmp,JSON.stringify(next,null,2))
     fs.renameSync(tmp,permissionFile)
   }
+  permissionState=next
   return getPermissions()
 }
 function mediaAllowed(details){
@@ -72,19 +50,30 @@ function permissionAllowed(p,details){
   }
 }
 function installPermissions(s){
-  s.setPermissionRequestHandler((_w,p,done,details)=>done(permissionAllowed(p,details)))
-  s.setPermissionCheckHandler((_w,p,_origin,details)=>permissionAllowed(p,details))
-  s.setDevicePermissionHandler((_w,details)=>permissionAllowed(details&&details.deviceType,details))
-  s.on('select-hid-device',(e,details,callback)=>{e.preventDefault();callback(permissionState.devices&&details.deviceList&&details.deviceList[0]?details.deviceList[0].deviceId:'')})
-  s.on('select-serial-port',(e,details,callback)=>{e.preventDefault();callback(permissionState.devices&&details.portList&&details.portList[0]?details.portList[0].portId:'')})
-  s.on('select-usb-device',(e,details,callback)=>{e.preventDefault();callback(permissionState.devices&&details.deviceList&&details.deviceList[0]?details.deviceList[0].deviceId:'')})
-  s.setDisplayMediaRequestHandler(async(_req,callback)=>{
-    if(!permissionState.screen)return callback({})
-    try{
-      const sources=await desktopCapturer.getSources({types:['screen']})
-      callback(sources[0]?{video:sources[0]}:{})
-    }catch{callback({})}
-  },{useSystemPicker:false})
+ s.setPermissionRequestHandler((_wc,p,done,d)=>done(permissionAllowed(p,d)))
+ s.setPermissionCheckHandler((_wc,p,_origin,d)=>permissionAllowed(p,d))
+ s.setDevicePermissionHandler((_wc,d)=>permissionAllowed(d?.deviceType,d))
+ for(const [event,key,field] of [['select-hid-device','deviceList','deviceId'],['select-serial-port','portList','portId'],['select-usb-device','deviceList','deviceId']]){
+   s.on(event,(e,d,callback)=>{
+     e.preventDefault()
+     const items=d[key]||[]
+     if(!permissionState.devices||!items.length)return callback('')
+     const chosen=dialog.showMessageBoxSync({title:'选择外设',message:'选择允许此次访问的设备',buttons:['取消',...items.map((v,i)=>v.name||v.displayName||v.deviceName||'设备 '+(i+1))],defaultId:0,cancelId:0})
+     callback(items[chosen-1]?.[field]||'')
+   })
+ }
+ s.setDisplayMediaRequestHandler(async(req,callback)=>{
+   let result={}
+   try{
+     const f=req.frame
+     if(permissionState.screen&&f){
+       const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:0,height:0}})
+       const choice=dialog.showMessageBoxSync({title:'屏幕共享',message:'选择分享给 '+new URL(f.url).hostname+' 的屏幕',detail:'所选屏幕上的所有内容都将可见。',buttons:['取消',...sources.map(s=>s.name)],defaultId:0,cancelId:0})
+       if(permissionState.screen&&choice>0&&sources[choice-1]&&!f.detached)result={video:sources[choice-1]}
+     }
+   }catch{}
+   callback(result)
+ },{useSystemPicker:false})
 }
 function prefs(id){
   if(!stores.has(id)){
@@ -92,7 +81,10 @@ function prefs(id){
     // muse.ai 按 UA 拦未知应用名(发行版 package.json 的 name/version 会进 UA,返回 4xx);统一成纯 Chrome UA
     s.setUserAgent(s.getUserAgent().replace(/\sElectron\/[\d.]+/,'').replace(/\s[^\s/]+\/[\d.]+(?=\sChrome\/)/,''))
     installPermissions(s)
-    if(!registered.has(s)){s.on('will-download',onDownload);registered.add(s)}
+    s.on('will-download',(event,item,wc)=>{
+      if(!handleDownload||!wc||wc.isDestroyed())return event.preventDefault()
+      handleDownload(event,item,wc)
+    })
     stores.set(id,s)
   }
   return {session:stores.get(id),sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
@@ -104,7 +96,7 @@ function allowedOrigin(u,reader){return origins.includes(u.origin)||(reader&&u.o
 function restrict(wc,blocked,reader=false,external=false,onExternal=null){
   wc.setWindowOpenHandler(({url})=>{
     // blob:/data: 新窗口多为下载(保存图片/导出zip),转成下载而不是直接 deny 无反应
-    if(/^(blob:|data:)/i.test(url||'')){try{wc.downloadURL(url)}catch{};return {action:'deny'}}
+    if(!reader&&/^(blob:|data:)/i.test(url||'')){try{wc.downloadURL(url)}catch{};return {action:'deny'}}
     const u=parseHttp(url)
     if(u&&external&&onExternal){onExternal(u.href);return {action:'deny'}}
     if(u)blocked()
@@ -135,4 +127,4 @@ function isMuse(wc){
 
 
 
-module.exports={prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}
+module.exports={installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}

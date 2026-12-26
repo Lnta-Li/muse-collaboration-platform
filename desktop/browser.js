@@ -18,14 +18,15 @@ function showFind(show=true){
  if(show){$('#findText').focus();$('#findText').select()}
  else cmd({op:'findStop'})
 }
-function find(forward=true){
+function find(forward=true,next=true){
  const t=$('#findText').value
- if(t)cmd({op:'find',text:t,forward})
+ if(t)cmd({op:'find',text:t,forward,next})
+ else{cmd({op:'findStop'});$('#findCount').textContent=''}
 }
-$('#findText').addEventListener('input',()=>find(true))
+$('#findText').addEventListener('input',()=>find(true,false))
 $('#findText').addEventListener('keydown',e=>{
  if(e.key==='Enter')find(!e.shiftKey)
- if(e.key==='Escape')showFind(false)
+ if(e.key==='Escape'){e.stopPropagation();showFind(false)}
 })
 $('#findPrev').onclick=()=>find(false)
 $('#findNext').onclick=()=>find(true)
@@ -35,10 +36,20 @@ document.addEventListener('keydown',e=>{
  else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='l'){e.preventDefault();$('#address').focus();$('#address').select()}
  else if(e.key==='Escape'&&!$('#find').hidden)showFind(false)
 })
+for(const [key,op] of [['files','downloads'],['new','new'],['start','home'],['retry','reload']])$('#'+key).onclick=()=>cmd({op})
+for(const [key,delta] of [['zoomIn',.1],['zoomOut',-.1],['zoom',0]])$('#'+key).onclick=()=>cmd({op:'zoom',delta})
+let address=''
+$('#address').onblur=()=>{$('#address').value=address}
+$('#address').oninput=()=>$('#address').setCustomValidity('')
 browser.status(s=>{
+ if(s.url!==undefined)address=s.url
+ if(s.invalid){$('#address').setCustomValidity('请输入有效的网页地址');$('#address').reportValidity()}
+ if(s.error!==undefined)$('#failure').hidden=!s.error
+ if(s.zoom)$('#zoom').textContent=s.zoom+'%'
+ if(s.downloads)$('#files').classList.toggle('ongoing',s.downloads.items.some(x=>x.active))
  if(s.member)$('#homeTitle').textContent='以「'+s.member+'」身份浏览'
  if(s.url!==undefined&&document.activeElement!==$('#address'))$('#address').value=s.url||''
- if(s.hasPage!==undefined){hasPage=s.hasPage;$('#home').hidden=hasPage}
+ if(s.hasPage!==undefined){hasPage=s.hasPage;$('#home').hidden=hasPage;if(!hasPage){$('#homeInput').focus();$('#homeInput').select()}}
  if(s.loading!==undefined){loading=s.loading;icon($('#reload'),loading?'stop':'reload');$('#reload').title=loading?'停止':'刷新 · F5';$('#progress').classList.toggle('on',loading)}
  if(s.canBack!==undefined)$('#back').disabled=!s.canBack
  if(s.canForward!==undefined)$('#forward').disabled=!s.canForward

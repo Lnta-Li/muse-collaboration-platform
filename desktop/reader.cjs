@@ -71,13 +71,12 @@ function identity(){
   const result={label,email:/^[^@\s]+@[^@\s]+$/.test(raw)?raw:''}
   const candidates=document.querySelectorAll('[role="img"][aria-label*="Muse"] :is(img,video[data-hatch-avatar-layer]), [data-hatch-avatar-interaction] :is(img,video[data-hatch-avatar-layer]), [data-testid="muse-avatar"] img')
   for(const image of candidates){
-    if(!visible(image)||!(image.naturalWidth||image.videoWidth)||getComputedStyle(image).opacity==='0')continue
+    if(image.tagName!=='IMG'||!visible(image)||!image.naturalWidth||getComputedStyle(image).opacity==='0')continue
     const {x,y,width,height}=image.getBoundingClientRect()
     if(width<24||Math.abs(width-height)>3||x<0||y<0||x+width>innerWidth||y+height>innerHeight)continue
     const owner=image.closest('[role=img],[data-hatch-avatar-interaction],[data-testid="muse-avatar"]')
     if(!owner||width>240||owner.closest('[role=log],article')||[...document.querySelectorAll('dialog[open],[role=dialog]')].some(visible))continue
     if(!owner.contains(document.elementFromPoint(x+width/2,y+height/2))&&!owner.matches('[data-hatch-avatar-interaction]'))continue
-    result.moving=image.tagName==='VIDEO'
     result.rect={x:Math.ceil(x),y:Math.ceil(y),width:Math.floor(width-1),height:Math.floor(height-1)}
     try{
       const canvas=document.createElement('canvas');canvas.width=canvas.height=96
@@ -99,14 +98,26 @@ async function portrait(wc,fixture){
       info.avatar=image.resize({width:96,height:96}).toDataURL()
     }
   }
-  return {avatar:info.avatar,name:info.label,email:info.email||'',moving:!!info.moving}
+  return {avatar:info.avatar,name:info.label,email:info.email||''}
 }
 async function read(partition,fixture,job){
-  const w=new BrowserWindow({show:false,width:1360,height:900,webPreferences:{...prefs(partition),backgroundThrottling:false}})
+  const webPreferences={...prefs(partition),backgroundThrottling:false}
+  if(job.identity&&!fixture)webPreferences.preload=require('node:path').join(__dirname,'portrait-preload.cjs')
+  const w=new BrowserWindow({show:false,width:1360,height:900,webPreferences})
   const wc=w.webContents
   restrict(wc,()=>{},true)
   const timer=setTimeout(()=>{if(!w.isDestroyed())w.destroy()},70000)
   const ret={}
+  if(job.identity&&!fixture){
+    wc.ipc.on('still-portrait',(e,png)=>{
+      if(e.senderFrame===wc.mainFrame&&isMuse(wc)&&typeof png==='string'&&png.startsWith('data:image/png;base64,')&&png.length<150000)ret.avatar=png
+    })
+    wc.ipc.on('still-visible',async e=>{
+      if(e.senderFrame!==wc.mainFrame||ret.avatar||!isMuse(wc))return
+      const info=await portrait(wc,false).catch(()=>({}))
+      if(!ret.avatar&&info.avatar)ret.avatar=info.avatar
+    })
+  }
   try{
     await wc.loadURL(fixture||'https://muse.ai/')
     let login=0
@@ -117,7 +128,12 @@ async function read(partition,fixture,job){
         if(/^https:\/\/auth\.(muse\.ai|meta\.com)\//.test(wc.getURL())&&i>10)return {state:'需登录'}
         continue
       }
-      if(job.identity&&!ret.avatar&&i<5)Object.assign(ret,await portrait(wc,fixture).catch(()=>({})))
+      if(job.identity&&!ret.avatar&&i<5){
+        const info=await portrait(wc,fixture).catch(()=>({}))
+        if(info.avatar&&!ret.avatar)ret.avatar=info.avatar
+        if(info.name)ret.name=info.name
+        if(info.email)ret.email=info.email
+      }
       if(!job.quota&&(ret.avatar||i>=4))break
       if(job.identity&&!ret.avatar&&i<2)continue
       if(!job.quota)continue

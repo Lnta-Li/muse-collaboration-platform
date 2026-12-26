@@ -14,10 +14,10 @@ function parseUsage(lines){
     return null
   }
   const week=used(free), bonus=used(rest)
-  const reset=free.find(s=>/重置|reset/i.test(s))?.replace(/^.*?[:：]\s*/,'').slice(0,45)||''
+  const reset=free.find(s=>/重置|reset/i.test(s))?.replace(/^.*?(?:重置时间|重置|到期|有效期|resets?(?: on)?|expires?)\s*[:：]?\s*/i,'').slice(0,45)||''
   const balance=rest.join(' ').match(/剩[余餘]\s*([^）)\n]{1,28})|([\d,\.]+\s*[KMBT]?\s*tokens?)\s*(?:remaining|left)/i)
   if(week==null&&bonus==null)return null
-  const bonusReset=rest.find(s=>/重置|reset|到期|有效期|expires/i.test(s))?.replace(/^.*?[:：]\s*/,'').slice(0,45)||''
+  const bonusReset=rest.find(s=>/重置|reset|到期|有效期|expires/i.test(s))?.replace(/^.*?(?:重置时间|重置|到期|有效期|resets?(?: on)?|expires?)\s*[:：]?\s*/i,'').slice(0,45)||''
   return {week,bonus,reset,bonusReset,balance:(balance?.[1]||balance?.[2]||'').trim()}
 }
 function exhausted(text){

@@ -1,5 +1,5 @@
-const {app,BrowserWindow,WebContentsView,ipcMain,dialog,Menu,clipboard,shell}=require('electron')
-const {nativeTheme,safeStorage,nativeImage}=require('electron')
+const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,Menu,clipboard,shell}=require('electron')
+const {nativeTheme,safeStorage}=require('electron')
 const {Vault,credentials}=require('./vault.cjs')
 const {signIn}=require('./signin.cjs')
 const fs=require('node:fs'),path=require('node:path')
@@ -8,7 +8,7 @@ const test=process.argv.includes('--ui-test')
 const home=test?process.env.LAB_HOME:path.join(process.env.LOCALAPPDATA,'MuseCollaborationLab','v1')
 if(test && !fs.existsSync(path.join(home,'.isolated-test')))throw Error('Test profile required')
 fs.mkdirSync(home,{recursive:true})
-const {prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}=require('./sessions.cjs')
+const {installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}=require('./sessions.cjs')
 initPermissions(home)
 app.setPath('userData',home)
 app.setPath('sessionData',home)
@@ -42,7 +42,15 @@ function saveUi(now=false){
  if(now){clearTimeout(uiTimer);write();return}
  if(!uiTimer)uiTimer=setTimeout(write,400)
 }
-const museUrl=u=>{try{const x=new URL(u);return x.protocol==='https:'&&x.hostname==='muse.ai'?x.href:null}catch{return null}}
+function museUrl(u){
+ try{
+   const x=new URL(u)
+   if(x.origin!=='https://muse.ai'||x.username||x.password||/^\/(auth|login|oauth|reset|verify)(\/|$)/i.test(x.pathname))return null
+   for(const key of [...x.searchParams.keys()])if(/token|password|secret|signature|^code$|session|^state$/i.test(key))x.searchParams.delete(key)
+   if(/token|password|secret|signature|code=/i.test(x.hash))x.hash=''
+   return x.href
+ }catch{return null}
+}
 function captureUi(){
  for(const [id,v] of views){
    if(v.webContents.isDestroyed())continue
@@ -51,7 +59,46 @@ function captureUi(){
  }
  if(win&&!win.isDestroyed())ui.window={...win.getBounds(),maximized:win.isMaximized()}
 }
-const titleCounts=new Set()
+const {Downloads}=require('./downloads.cjs')
+const {AccountAlerts}=require('./alerts.cjs')
+const downloadOps=new Set(['downloads','chooseFolder','askDownload','openDownloads','clearDownloads','reveal','pauseDownload','cancelDownload'])
+let downloads,downloadTimer
+function updateDownloads(event){
+ if(closing)return
+ if(event)notify('',{downloadEvent:event})
+ if(!downloadTimer)downloadTimer=setTimeout(()=>{
+   downloadTimer=null
+   if(closing)return
+   const state=downloads.state()
+   notify('',{downloads:state})
+   for(const entry of browserWindows.values())entry.send({downloads:state})
+ },180)
+}
+function activateMember(id){
+ if(closing||!win||win.isDestroyed()||!members.has(id)||members.get(id).hidden)return
+ if(win.isMinimized())win.restore()
+ win.show();win.focus()
+ notify(id,{activate:true})
+}
+const alerts=new AccountAlerts({
+ enabled:id=>!closing&&getPermissions().notifications&&!members.get(id)?.hidden&&
+    (activeId!==id||!win.isFocused()||win.isMinimized()),
+ focus:activateMember,
+ show:(id,kind,click)=>{
+   if(!Notification.isSupported())return
+   const n=new Notification({title:memberLabel(members.get(id)),body:kind==='complete'?'任务已完成 · 点击查看':'有新消息 · 点击查看',icon:path.join(__dirname,'assets','icon.png')})
+   n.on('click',click)
+   n.on('failed',()=>notify('',{error:'请检查 Windows 通知设置'}))
+   n.show()
+   return n
+ }
+})
+function incoming(m,kind,count=true){
+ if(m.hidden||closing)return
+ if(m.id!==activeId||!win.isFocused()||win.isMinimized())notify(m.id,{unread:count})
+ alerts.receive(m.id,kind)
+}
+const titleCounts=new Map()
 const loginFixture=test?pathToFileURL(path.join(__dirname,'login-test.html')).href:null
 const safe={sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
 function notify(id,state){
@@ -79,9 +126,9 @@ const runner=queue(async(id,job)=>{
  if(job.quota||!data.avatar||needName)
    data=await read(m.partition,test?pathToFileURL(path.join(__dirname,'settings-test.html')).href:null,{...job,needName})
  if(closing||m.hidden)return
- const {name,email,avatar,moving,...fields}=data
+ const {name,email,avatar,...fields}=data
  const old=m.snapshot,now=Date.now()
- const changed=(old.name&&name&&old.name!==name)||(old.email&&email&&old.email!==email)
+ const changed=old.email&&email?old.email.toLowerCase()!==email.toLowerCase():old.name&&name&&old.name!==name
  const previous=changed?{}:old
  const q={...previous,...fields}
  if(name){q.name=name;q.nameSource='profile';q.nameAt=now}
@@ -100,18 +147,14 @@ const runner=queue(async(id,job)=>{
    q.avatarChecked=now
    q.avatarFailures=avatar?0:(previous.avatarFailures||0)+1
  }
- let next=avatar||(!changed?m.avatar:null)
- if(moving&&next&&m.avatar&&!changed&&next!==m.avatar){
-   const pixels=s=>nativeImage.createFromDataURL(s).resize({width:12,height:12}).toBitmap()
-   const a=pixels(next),b=pixels(m.avatar)
-   const difference=a.reduce((sum,v,i)=>sum+Math.abs(v-b[i]),0)/a.length
-   if(difference<10)next=m.avatar
- }
- update(m,q,next)
+ if(avatar)q.avatarKind='still'
+ update(m,q,avatar||(!changed?m.avatar:null))
 },notify)
 function request(m,reason){
  if(!m||m.hidden||closing)return
- runner.push(m.id,{...due(m,Date.now(),reason),login:reason==='login'})
+ const job=due(m,Date.now(),reason)
+ if(!m.snapshot.avatarKind&&!m.snapshot.avatarFailures&&!runner.ids().includes(m.id))job.identity=true
+ runner.push(m.id,{...job,login:reason==='login'})
 }
 function schedule(){
  for(const m of members.values())request(m,'timer')
@@ -122,11 +165,23 @@ function attach(m,wc){
  sources.set(wc.id,{m,login:()=>{
    if(ready)return
    ready=true
-   if(!test&&(!m.snapshot.at||m.snapshot.state==='需登录'||!m.avatar))request(m,'login')
+   if(!test&&(!m.snapshot.at||m.snapshot.state==='需登录'||!m.avatar)&&!runner.ids().includes(m.id))request(m,'login')
  }})
  wc.on('did-start-navigation',e=>{if(e.isMainFrame&&!e.isSameDocument)ready=false})
  wc.once('destroyed',()=>sources.delete(wc.id))
 }
+const passwordPrompts=new Map()
+ipcMain.on('password-confirmed',e=>{
+ if(closing||!win||win.isDestroyed()||e.senderFrame!==e.sender.mainFrame)return
+ const host=[...browserWindows.values()].find(b=>b.view.webContents===e.sender)
+ const m=host?.member||sources.get(e.sender.id)?.m
+ if(!m||m.hidden)return
+ const origin=new URL(e.senderFrame.url).origin
+ if(!test&&!['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://auth.meta.com','https://accountscenter.meta.com','https://accountscenter.facebook.com'].includes(origin))return
+ if(Date.now()-(passwordPrompts.get(m.id)||0)<60000)return
+ passwordPrompts.set(m.id,Date.now())
+ win.show();win.focus();notify(m.id,{passwordChanged:true})
+})
 ipcMain.on('muse-signal',(e,type,value)=>{
  if(closing||e.senderFrame!==e.sender.mainFrame||(!test&&!isMuse(e.sender)))return
  const source=sources.get(e.sender.id)
@@ -138,7 +193,7 @@ ipcMain.on('muse-signal',(e,type,value)=>{
      db.activity(m,now)
      if(!test)request(m,type==='activity'?'timer':'complete')
    }
-   if(['activity','complete','result','message'].includes(type)&&m.id!==activeId)notify(m.id,{unread:true})
+   if(type==='complete'||type==='message')incoming(m,type)
    if(type==='warning'&&typeof value==='string'&&exhausted(value)&&!q.video?.start)
      update(m,{...q,video:video(q.video,'auto',now)})
    if(type==='result'){
@@ -147,10 +202,22 @@ ipcMain.on('muse-signal',(e,type,value)=>{
    }
  }catch{notify(m.id,{error:'观测未保存'})}
 })
+function zoom(wc,delta){
+ const factor=delta===0?1:Math.min(3,Math.max(.5,Math.round((wc.getZoomFactor()+delta)*10)/10))
+ wc.setZoomFactor(factor)
+ return Math.round(factor*100)
+}
+const zoomKeys={Equal:.1,NumpadAdd:.1,Minus:-.1,NumpadSubtract:-.1,Digit0:0,Numpad0:0}
 function shortcut(e,k){
  if(k.type!=='keyDown')return
  const code=k.code
- if(k.control&&k.shift&&code==='KeyA'){e.preventDefault();notify('',{focus:'center'})}
+ if(k.control&&active&&code==='KeyF'){e.preventDefault();win.webContents.focus();notify(activeId,{find:true})}
+ else if(k.control&&active&&Object.hasOwn(zoomKeys,code)){e.preventDefault();notify('',{zoom:zoom(active.webContents,zoomKeys[code])})}
+ else if(k.control&&code==='KeyJ'){e.preventDefault();notify('',{focus:'downloads'})}
+ else if(k.control&&code==='KeyW'&&activeId&&!members.get(activeId)?.main){e.preventDefault();notify(activeId,{closeTab:true})}
+ else if(k.control&&k.shift&&code==='KeyT'){e.preventDefault();notify('',{focus:'reopen'})}
+ else if(k.control&&code==='KeyT'&&activeId){e.preventDefault();openBrowser(members.get(activeId))}
+ else if(k.control&&k.shift&&code==='KeyA'){e.preventDefault();notify('',{focus:'center'})}
  else if(k.control&&code==='Tab'){e.preventDefault();notify('',{focus:k.shift?'prev':'next'})}
  else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();notify('',{focus:'reload'})}
 }
@@ -174,14 +241,14 @@ async function pageFetchImage(wc,srcURL){
  try{frames=wc.mainFrame.framesInSubtree}catch{}
  if(!frames.length)frames=[wc.mainFrame]
  // 图片所属 frame 优先：先探哪个 frame 里有这张 img
- const owners=[],others=[]
+ const owners=[]
  for(const f of frames){
   let has=false
   try{has=await f.executeJavaScript('[...document.images].some(i=>i.src==='+JSON.stringify(srcURL)+'||i.currentSrc==='+JSON.stringify(srcURL)+')')}catch{}
-  ;(has?owners:others).push(f)
+  if(has)owners.push(f)
  }
  const errs=[]
- for(const f of [...owners,...others]){
+ for(const f of owners){
   try{return await frameFetchImage(f,srcURL)}catch(e){errs.push(String(e&&e.message||e))}
  }
  throw Error(errs[0]||'Failed to fetch')
@@ -195,6 +262,7 @@ async function captureImageFallback(wc,srcURL){
  return {buf:img.toPNG(),ext:'png'}
 }
 async function fetchImageBytes(wc,srcURL){
+ if(!/^(https?:|blob:|data:image\/)/i.test(srcURL))throw Error()
  if(srcURL.startsWith('data:')){
   const comma=srcURL.indexOf(','),head=srcURL.slice(0,comma),data=srcURL.slice(comma+1)
   const m=head.match(/^data:image\/([\w.+-]+)/)
@@ -203,7 +271,7 @@ async function fetchImageBytes(wc,srcURL){
  if(srcURL.startsWith('blob:')){try{return await pageFetchImage(wc,srcURL)}catch(e){try{return await captureImageFallback(wc,srcURL)}catch{throw e}}}
  let lastErr
  try{
-  const res=await wc.session.fetch(srcURL,{headers:{Referer:wc.getURL(),Accept:'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'}})
+  const res=await wc.session.fetch(srcURL,{headers:{Accept:'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8'}})
   if(!res.ok)throw Error('HTTP '+res.status)
   const m=(res.headers.get('content-type')||'').match(/image\/([\w.+-]+)/)
   return {buf:Buffer.from(await res.arrayBuffer()),ext:m?m[1]:'png'}
@@ -220,27 +288,28 @@ async function saveImage(wc,srcURL){
    const base=decodeURIComponent(new URL(srcURL).pathname.split('/').pop()||'')
    if(/\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(base))name=base
   }catch{}
-  let dir;try{dir=app.getPath('pictures')}catch{try{dir=app.getPath('downloads')}catch{dir=app.getPath('home')}}
+  const dir=downloads.config.folder
   const r=await dialog.showSaveDialog(...(win&&!win.isDestroyed()?[win]:[]),{title:'图片另存为',defaultPath:path.join(dir,name),
    filters:[{name:'图片',extensions:[ext]},{name:'所有文件',extensions:['*']}]})
   if(r.canceled||!r.filePath)return
   fs.writeFileSync(r.filePath,buf)
  }catch(e){
-  console.error('saveImage failed',srcURL,e)
-  dialog.showErrorBox('图片另存为','保存失败：'+(e&&e.message?e.message:e)+'\n图片地址：'+String(srcURL).slice(0,200))
+  dialog.showErrorBox('图片另存为','保存失败，请检查图片是否可访问及目标目录权限。')
  }
 }
 function contextMenu(wc,p,member=null){
  if(!wc||wc.isDestroyed())return
  const f=p.editFlags||{},items=[]
  const sep=()=>{if(items.length&&items[items.length-1].type!=='separator')items.push({type:'separator'})}
- if(p.linkURL){
+ if(member&&/^https?:\/\//i.test(p.linkURL||'')){
    items.push({label:'在内部浏览器中打开链接',click:()=>{if(member&&/^https?:\/\//i.test(p.linkURL))openBrowser(member,p.linkURL)}})
+   items.push({label:'下载链接文件',click:()=>{if(!wc.isDestroyed())wc.downloadURL(p.linkURL)}})
    items.push({label:'复制链接地址',click:()=>clipboard.writeText(p.linkURL)})
    sep()
  }
  if(p.mediaType==='image'&&p.srcURL){
    items.push({label:'复制图片',click:()=>wc.copyImageAt(p.x,p.y)})
+   if(/^(https?:|blob:|data:image\/)/i.test(p.srcURL))items.push({label:'下载图片',click:()=>{if(!wc.isDestroyed())wc.downloadURL(p.srcURL)}})
    items.push({label:'图片另存为…',click:()=>saveImage(wc,p.srcURL)})
    items.push({label:'复制图片地址',click:()=>clipboard.writeText(p.srcURL)})
    sep()
@@ -255,7 +324,7 @@ function contextMenu(wc,p,member=null){
    items.push({label:'删除',enabled:!!f.canDelete,click:()=>wc.delete()})
    sep()
    items.push({label:'全选',accelerator:'CmdOrCtrl+A',enabled:!!f.canSelectAll,click:()=>wc.selectAll()})
- }else{
+ }else if(member){
    if(p.selectionText)items.push({label:'复制',accelerator:'CmdOrCtrl+C',click:()=>wc.copy()})
    sep()
    const nav=wc.navigationHistory
@@ -269,10 +338,11 @@ function contextMenu(wc,p,member=null){
  }
  while(items.length&&items[items.length-1].type==='separator')items.pop()
  if(items.length){
-  let owner=(win&&!win.isDestroyed())?win:BrowserWindow.fromWebContents(wc)
+  const host=[...browserWindows.values()].find(b=>b.view.webContents===wc)
+  let owner=host?.win||win
    if(owner&&owner.isDestroyed())owner=undefined
   const menu=Menu.buildFromTemplate(items)
-  const opts={window:owner,x:p.x,y:p.y+(owner&&!owner.webContents.isDestroyed()&&wc!==owner.webContents?42:0)}
+  const opts={window:owner,x:p.x,y:p.y+(owner&&!owner.webContents.isDestroyed()&&wc!==owner.webContents?(host?host.view.getBounds().y:42):0)}
   if(p.frame)opts.frame=p.frame
   if(p.menuSourceType)opts.sourceType=p.menuSourceType
   try{menu.popup(opts)}
@@ -289,6 +359,7 @@ function fit(){
   active.setBounds({x:0,y:42,width,height:Math.max(0,height-42)})
 }
 function hide(){
+  if(active&&!active.webContents.isDestroyed())active.webContents.stopFindInPage('clearSelection')
   if(active&&!win.isDestroyed())win.contentView.removeChildView(active)
   active=null;activeId=null
 }
@@ -298,7 +369,7 @@ function closeView(id){
  if(!closing){ui.opened=ui.opened.filter(x=>x!==id);saveUi(true)}
  if(!v)return
  if(v===active)hide()
- views.delete(id)
+ views.delete(id);titleCounts.delete(id)
  try{if(!v.webContents.isDestroyed())v.webContents.close()}catch{}
 }
 function select(m,login=false){
@@ -311,10 +382,16 @@ function select(m,login=false){
    attach(m,wc)
    restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}),false,true,u=>openBrowser(m,u))
    wc.on('before-input-event',shortcut)
+   wc.on('found-in-page',(_e,result)=>{if(id===activeId)notify(id,{found:{current:result.activeMatchOrdinal,count:result.matches}})})
    attachContextMenu(wc,m)
    wc.on('page-title-updated',(_e,title)=>{
      const hit=String(title).match(/\((\d+)\)/)
-     if(hit){titleCounts.add(id);if(id!==activeId)notify(id,{unread:Math.min(99,Number(hit[1]))})}
+     if(hit&&Number(hit[1])>0){
+       const count=Math.min(99,Number(hit[1]))
+       if(count>(titleCounts.get(id)||0))incoming(m,'message',count)
+       else if(id!==activeId)notify(id,{unread:count})
+       titleCounts.set(id,count)
+     }
      else if(titleCounts.delete(id))notify(id,{unread:0})
    })
    wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
@@ -324,7 +401,7 @@ function select(m,login=false){
    wc.on('did-navigate-in-page',remember)
    wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):(museUrl(ui.urls[id])||'https://muse.ai/')).catch(()=>{})
  }
- active=views.get(id);activeId=id
+ active=views.get(id);activeId=id;alerts.dismiss(id)
  ui.activeId=id;ui.mode=false
  if(!ui.opened.includes(id))ui.opened.push(id)
  saveUi(true)
@@ -343,11 +420,21 @@ function model(){
 async function handle(d){
  if(d.op==='accounts')return model()
  if(d.op==='vault')return vault.state()
+ if(d.op==='loginHint'){
+   const m=members.get(d.id)
+   if(!m||m.hidden)throw Error()
+   return m.snapshot.email||vault.loginHint(m.id)
+ }
  if(d.op==='permissions')return getPermissions()
- if(d.op==='permission')return setPermission(d.key,d.value)
+ if(downloadOps.has(d.op))return downloads.command(d,win)
+ if(d.op==='permission'){
+   const state=setPermission(d.key,d.value)
+   if(!state.notifications)alerts.clear()
+   return state
+ }
  if(d.op==='privacySettings'){
    const pages={privacy:'ms-settings:privacy',microphone:'ms-settings:privacy-microphone',camera:'ms-settings:privacy-webcam',location:'ms-settings:privacy-location'}
-   if(!pages[d.page])throw Error()
+   if(!Object.hasOwn(pages,d.page))throw Error()
    await shell.openExternal(pages[d.page]);return true
  }
  if(d.op==='add'){
@@ -364,6 +451,14 @@ async function handle(d){
    saveUi(true)
    return true
  }
+ if(d.op==='findPage'){
+   const wc=active?.webContents
+   if(!wc||wc.isDestroyed()||d.id!==activeId)return false
+   if(!d.text)wc.stopFindInPage('clearSelection')
+   else wc.findInPage(String(d.text).slice(0,256),{forward:d.forward!==false,findNext:!!d.next})
+   if(d.close)wc.focus()
+   return true
+ }
  if(d.op==='center'){hide();ui.mode=true;saveUi(true);return true}
  if(d.op==='reload'){if(active&&!active.webContents.isDestroyed())active.webContents.reload();return true}
  if(d.op==='refresh'){
@@ -377,7 +472,7 @@ async function handle(d){
    Menu.buildFromTemplate([
      {label:'以成员身份新建网页',click:()=>openBrowser(mm)},
      {type:'separator'},
-     {label:'打开账号页',click:()=>{select(mm);notify(mm.id,{unread:0})}}
+     {label:'打开账号页',click:()=>activateMember(mm.id)}
    ]).popup(win&&!win.isDestroyed()?{window:win}:{})
    return true
  }
@@ -402,7 +497,10 @@ async function handle(d){
    }
    case 'select': select(m);break
    case 'close': if(m.main)throw Error();closeView(m.id);break
-   case 'archive':db.hide(m,true);runner.drop(m.id);closeView(m.id);break
+   case 'archive':
+     db.hide(m,true);runner.drop(m.id);alerts.dismiss(m.id);closeView(m.id)
+     for(const b of browserWindows.values())if(b.member===m&&!b.win.isDestroyed())b.win.close()
+     break
    case 'restore':db.hide(m,false);if(!test)request(m,'timer');break
    case 'rename':db.rename(m,d.alias);break
    case 'video':update(m,{...m.snapshot,video:video(m.snapshot.video,d.action,d.at)});break
@@ -417,7 +515,10 @@ const browserUrl=pathToFileURL(path.join(__dirname,'browser.html')).href
 function resolveInput(text){
  const t=String(text||'').trim()
  if(!t)return null
- if(/^https?:\/\//i.test(t))return t
+ if(/^https?:\/\//i.test(t)){
+   try{const u=new URL(t);return u.username||u.password?null:u.href}catch{return null}
+ }
+ if(/^[a-z][a-z\d+.\-]*:/i.test(t)&&!/^localhost:\d+/i.test(t)&&!/^[-.\w]+\.\w+:\d+/.test(t))return null
  if(/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/\S*)?$/i.test(t))return 'http://'+t
  if(/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/\S*)?$/.test(t))return 'http://'+t
  if(!/\s/.test(t)&&/^[^\s]+\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(t))return 'https://'+t
@@ -435,22 +536,34 @@ function openBrowser(m,url){
    icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs')}})
  bw.removeMenu()
- const view=new WebContentsView({webPreferences:prefs(m.partition)})
+ bw.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+ bw.webContents.on('will-navigate',e=>e.preventDefault())
+ const view=new WebContentsView({webPreferences:{...prefs(m.partition),preload:path.join(__dirname,'observe.cjs')}})
  const entry={win:bw,view,member:m,findOpen:false,hasPage:!!url}
  const shellId=bw.webContents.id
  browserWindows.set(shellId,entry)
  const wc=view.webContents
  const send=state=>{if(!bw.isDestroyed()&&!bw.webContents.isDestroyed())bw.webContents.send('browser-state',state)}
+ entry.send=send
  const navState=()=>{
    if(wc.isDestroyed())return
    const nav=wc.navigationHistory
-   send({url:wc.getURL()==='about:blank'?'':wc.getURL(),hasPage:entry.hasPage,
+   send({url:wc.getURL()==='about:blank'?'':wc.getURL(),hasPage:entry.hasPage,zoom:Math.round(wc.getZoomFactor()*100),
      canBack:nav?nav.canGoBack():wc.canGoBack(),canForward:nav?nav.canGoForward():wc.canGoForward()})
  }
  const fitBrowser=()=>{
    if(bw.isDestroyed()||wc.isDestroyed())return
    const [w,h]=bw.getContentSize()
-   view.setBounds({x:0,y:52,width:w,height:Math.max(0,h-52)})
+   const top=entry.findOpen?106:52
+   view.setVisible(entry.hasPage&&!entry.error)
+   view.setBounds({x:0,y:top,width:w,height:Math.max(0,h-top)})
+ }
+ entry.fit=fitBrowser
+ entry.navigate=u=>{
+   if(!u||!/^https?:\/\//i.test(u)){send({invalid:true});return false}
+   entry.hasPage=true;entry.error=false;entry.target=u
+   fitBrowser();send({hasPage:true,error:false,url:u})
+   wc.loadURL(u).catch(()=>{});wc.focus();return true
  }
  bw.contentView.addChildView(view)
  fitBrowser()
@@ -460,6 +573,18 @@ function openBrowser(m,url){
    if(/^https?:\/\//i.test(u||''))openBrowser(m,u)
    return {action:'deny'}
  })
+ for(const type of ['will-navigate','will-redirect'])wc.on(type,e=>{
+   if(e.isMainFrame!==false&&!/^https?:\/\//i.test(e.url))e.preventDefault()
+ })
+ wc.on('did-fail-load',(_e,code,_text,u,top)=>{
+   if(!top||code===-3||wc.isDestroyed()||!entry.hasPage)return
+   entry.error=true;entry.target=u;fitBrowser();send({error:true,url:u,loading:false})
+ })
+ wc.on('did-start-navigation',e=>{
+   if(!e.isMainFrame||e.isSameDocument)return
+   entry.error=false;entry.hasPage=e.url!=='about:blank'
+   fitBrowser();send({hasPage:entry.hasPage,error:false})
+ })
  attachContextMenu(wc,m)
  wc.on('page-title-updated',(_e,title)=>{if(!bw.isDestroyed())bw.setTitle((title||'网页')+' · '+memberLabel(m))})
  wc.on('did-start-loading',()=>send({loading:true}))
@@ -467,18 +592,24 @@ function openBrowser(m,url){
  wc.on('did-navigate',navState)
  wc.on('did-navigate-in-page',navState)
  wc.on('found-in-page',(_e,r)=>send({findResult:{active:r.activeMatchOrdinal,matches:r.matches}}))
- wc.on('before-input-event',(e,k)=>{
+ const keys=(e,k)=>{
    if(wc.isDestroyed()||k.type!=='keyDown')return
    const code=k.code
-   if(k.control&&code==='KeyF'){e.preventDefault();send({focusFind:true})}
-   else if(k.control&&code==='KeyL'){e.preventDefault();send({focusAddress:true})}
+   if(k.control&&Object.hasOwn(zoomKeys,code)){e.preventDefault();send({zoom:zoom(wc,zoomKeys[code])})}
+   else if(k.control&&code==='KeyW'){e.preventDefault();bw.close()}
+   else if(k.control&&code==='KeyT'){e.preventDefault();openBrowser(m)}
+   else if(k.control&&code==='KeyJ'){e.preventDefault();win.show();win.focus();notify('',{focus:'downloads'})}
+   else if(k.control&&code==='KeyF'){e.preventDefault();bw.webContents.focus();send({focusFind:true})}
+   else if(k.control&&code==='KeyL'){e.preventDefault();bw.webContents.focus();send({focusAddress:true})}
    else if(code==='F5'||k.control&&code==='KeyR'){e.preventDefault();wc.reload()}
    else if(k.alt&&code==='ArrowLeft'){e.preventDefault();wc.navigationHistory?.canGoBack()&&wc.navigationHistory.goBack()}
    else if(k.alt&&code==='ArrowRight'){e.preventDefault();wc.navigationHistory?.canGoForward()&&wc.navigationHistory.goForward()}
- })
+ }
+ wc.on('before-input-event',keys)
+ bw.webContents.on('before-input-event',keys)
  bw.on('closed',()=>{browserWindows.delete(shellId);try{if(!wc.isDestroyed())wc.close()}catch{}})
  bw.loadURL(browserUrl).catch(()=>{})
- if(url){entry.hasPage=true;wc.loadURL(url).catch(()=>{})}
+ if(url)entry.navigate(url)
  else wc.loadURL('about:blank').catch(()=>{})
  return bw
 }
@@ -490,23 +621,33 @@ ipcMain.handle('browser',async(e,d)=>{
  const send=state=>{if(!bw.isDestroyed()&&!bw.webContents.isDestroyed())bw.webContents.send('browser-state',state)}
  const nav=wc.navigationHistory
  switch(d.op){
-  case 'ready':send({member:memberLabel(m),url:entry.hasPage?wc.getURL():'',hasPage:entry.hasPage,loading:wc.isLoading(),
+  case 'ready':send({downloads:downloads.state(),error:!!entry.error,zoom:Math.round(wc.getZoomFactor()*100),member:memberLabel(m),url:entry.hasPage?wc.getURL():'',hasPage:entry.hasPage,loading:wc.isLoading(),
     canBack:nav?nav.canGoBack():false,canForward:nav?nav.canGoForward():false});return true
-  case 'go':{const u=resolveInput(d.text);if(!u)return false;entry.hasPage=true;send({hasPage:true,url:u});wc.loadURL(u).catch(()=>{});wc.focus();return true}
-  case 'search':{const u='https://www.baidu.com/s?wd='+encodeURIComponent(String(d.text||'').trim());entry.hasPage=true;send({hasPage:true,url:u});wc.loadURL(u).catch(()=>{});wc.focus();return true}
+  case 'go':return entry.navigate(resolveInput(d.text))
+  case 'search':return entry.navigate('https://www.baidu.com/s?wd='+encodeURIComponent(String(d.text||'').trim()))
+  case 'zoom':if(![-.1,0,.1].includes(d.delta))return false;send({zoom:zoom(wc,d.delta)});return true
+  case 'new':openBrowser(m);return true
+  case 'home':wc.loadURL('about:blank').catch(()=>{});return true
+  case 'downloads':win.show();win.focus();notify('',{focus:'downloads'});return true
   case 'back':if(nav?.canGoBack())nav.goBack();return true
   case 'forward':if(nav?.canGoForward())nav.goForward();return true
-  case 'reload':wc.reload();return true
+  case 'reload':if(entry.error)return entry.navigate(entry.target);wc.reload();return true
   case 'stop':wc.stop();return true
-  case 'find':wc.findInPage(String(d.text||''),{forward:d.forward!==false,findNext:false});return true
+  case 'find':wc.findInPage(String(d.text||''),{forward:d.forward!==false,findNext:!!d.next});return true
   case 'findStop':wc.stopFindInPage('clearSelection');return true
-  case 'findBar':entry.findOpen=!!d.open;return true
+  case 'findBar':entry.findOpen=!!d.open;entry.fit();if(!d.open)wc.focus();return true
   default:throw Error()
  }
 })
 const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#eef0fa'}:{color:'#fcfcfc',symbolColor:'#33374b'}
 app.on('second-instance',()=>{if(win&&!win.isDestroyed()){win.restore();win.focus()}})
 app.whenReady().then(async()=>{
+ downloads=new Downloads(home,app.getPath('downloads'),{dialog,shell},updateDownloads)
+ installDownloads((event,item,wc)=>{
+   const host=[...browserWindows.values()].find(b=>b.view.webContents===wc)
+   if(closing||!host&&!sources.has(wc.id))return event.preventDefault()
+   downloads.start(event,item,host?.win||win)
+ })
  vault=new Vault(home,safeStorage)
  db=new Accounts(home)
  for(const m of db.list())members.set(m.id,m)
@@ -524,7 +665,12 @@ app.whenReady().then(async()=>{
  captureUi();saveUi()
  win.webContents.on('before-input-event',shortcut)
  attachContextMenu(win.webContents)
- win.on('close',()=>{captureUi();saveUi(true);closing=true;runner.stop()})
+ win.on('close',e=>{
+   if(!closing&&downloads.state().items.some(r=>r.active)){
+     if(dialog.showMessageBoxSync(win,{type:'question',message:'仍有文件正在下载，退出将中断下载。',buttons:['继续下载','退出'],defaultId:0,cancelId:0})!==1){e.preventDefault();return}
+   }
+   captureUi();saveUi(true);closing=true;runner.stop();alerts.clear()
+ })
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
  win.on('closed',()=>{for(const id of [...views.keys()])closeView(id);try{db.close()}catch{};app.quit()})

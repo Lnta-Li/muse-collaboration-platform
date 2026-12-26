@@ -52,6 +52,9 @@ class Vault{
     delete items[id]
     this.commit({version:2,items})
   }
+  loginHint(id){
+    return this.load().items[id]?.login||''
+  }
   use(id){
     const c=this.load().items[id]
     if(!c)throw Error()

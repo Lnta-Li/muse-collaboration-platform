@@ -1,6 +1,6 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.3]
-param([string]$Version = 'V1.3')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.4.0]
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.4.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'
@@ -13,10 +13,13 @@ $zip = Join-Path $outRoot "$name.zip"
 
 if (-not (Test-Path (Join-Path $dist 'electron.exe'))) { throw "找不到 Electron 本体: $dist" }
 
-# 清理同名旧产物（只删发行版目录内同名项）
-if (Test-Path $out) { Remove-Item -LiteralPath $out -Recurse -Force }
-if (Test-Path $zip) { Remove-Item -LiteralPath $zip -Force }
-New-Item -ItemType Directory -Path $out -Force | Out-Null
+# 保留同名旧包，重建时另存
+if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) {
+  $name += '-' + (Get-Date -Format 'HHmmssfff')
+  $out = Join-Path $outRoot $name
+  $zip = Join-Path $outRoot "$name.zip"
+}
+New-Item -ItemType Directory -Path $out | Out-Null
 
 # 1. Electron 本体
 Copy-Item -Path (Join-Path $dist '*') -Destination $out -Recurse -Force
@@ -34,7 +37,7 @@ $app = Join-Path $out 'resources\app'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 $files = @(
   'workbench.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
-  'sessions.cjs','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
+  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
   'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs'
 )
 foreach ($f in $files) {
@@ -60,6 +63,9 @@ $readme = @"
 1. 把整个文件夹拷到任意 Windows 电脑（不要只拷 exe，旁边的文件都要在）。
 2. 双击「多AI协作平台.exe」即可打开，不需要安装 Node 或其他软件。
 3. 首次打开是全新环境，账号需要重新登录；点协作中心「添加账号」或顶栏「＋」添加。
+
+4. 协作中心 → 设置 → 下载与保存位置 可选默认目录或每次询问。Ctrl+J 查看下载。
+5. 新消息提醒可点击切换成员。已改密码可在安全密码箱确认更新。
 
 说明：
 - 账号登录态、额度记录、密码箱保存在本机 %LOCALAPPDATA%\MuseCollaborationLab\v1，不随文件夹迁移，换电脑需重新登录。

@@ -8,11 +8,15 @@ if errorlevel 1 (
   pause
   exit /b 2
 )
-start "" "node_modules\electron\dist\多AI协作平台.exe" "%~dp0desktop\workbench.cjs"
+set "APP=node_modules\electron\dist\多AI协作平台.exe"
+if not exist "%APP%" set "APP=node_modules\electron\dist\electron.exe"
+start "" "%APP%" "%~dp0desktop\workbench.cjs"
 exit /b 0
 :test
 if not defined NODE_PATH set "NODE_PATH=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\node_modules"
 node test-core.cjs
 if errorlevel 1 exit /b 1
 node test-workbench.cjs
+if errorlevel 1 exit /b 1
+node browser-test.cjs
 exit /b %errorlevel%
