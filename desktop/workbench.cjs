@@ -407,7 +407,7 @@ function model(){
  const opened=ui.opened.filter(id=>{const m=members.get(id);return m&&!m.hidden})
  return {members:list.map(({id,code,alias,main,hidden})=>({id,code,alias,main,hidden})),
  snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids(),
- ui:{opened,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
+ ui:{opened,cardSize:ui.cardSize,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
 }
 async function handle(d){
  if(d.op==='accounts')return model()
@@ -439,6 +439,7 @@ async function handle(d){
    ui.opened=opened
    if(opened.includes(d.activeId))ui.activeId=d.activeId
    ui.mode=!!d.mode
+   if(['small','medium','large'].includes(d.cardSize))ui.cardSize=d.cardSize
    for(const id of Object.keys(ui.urls))if(!members.has(id))delete ui.urls[id]
    saveUi(true)
    return true

@@ -58,6 +58,20 @@ async function round(reopen){
  console.log('PASS isolated synthetic markers',reopen?'after restart':'before restart')
  await click('协作中心')
  const card=p.locator('article').first()
+ if(reopen)assert.equal(await p.locator('#grid').getAttribute('data-size'),'small')
+ else{
+   const widths=[]
+   for(const size of ['大','中','小']){
+     await click(size+'卡片')
+     widths.push(await card.locator('.track').first().evaluate(e=>e.offsetWidth))
+   }
+   assert(widths[0]>widths[1]&&widths[1]>widths[2])
+   assert.deepEqual(await p.evaluate(()=>[0,50,100].map(x=>{
+     const el=document.createElement('div');el.style.color=quotaColor(x);return el.style.color
+   })),['rgb(255, 0, 0)','rgb(255, 165, 0)','rgb(0, 255, 0)'])
+   assert.deepEqual(await p.evaluate(()=>[0,.01,12,24,147].map(h=>countdown(h*3600000,false,0))),['到期待核实','1小时后重置','12小时后重置','1天后重置','6天后重置'])
+   console.log('PASS quota colors, countdown thresholds and card sizes')
+ }
  const waitAction=()=>p.waitForFunction(()=>!busy)
  const submitted=async()=>{for(let i=0;i<40;i++){
   if(await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].contentView.children[0]?.webContents.getTitle()==='fixture-ok'))return
@@ -108,7 +122,7 @@ async function round(reopen){
  await card.getByText('38%',{exact:true}).waitFor({timeout:30000})
  const cardText=await card.innerText()
  assert(cardText.includes('25 亿个词元'))
- assert(/(?:月\d+日|今天|明天)重置|到期待核实/.test(cardText),cardText)
+ assert(/约 \d+(天|小时)后重置|到期待核实/.test(cardText),cardText)
  assert(!cardText.includes('重置 · 未知'),cardText)
  await card.locator('img').waitFor()
  assert(await p.evaluate(()=>document.querySelector('nav img').src===document.querySelector('article img').src))
@@ -155,7 +169,7 @@ async function round(reopen){
  console.log('PASS synthetic result transition and deduplication')
  await card.getByLabel('校正视频记录').click()
  await click('保存')
- await card.getByText(/约 \d+天(?:\d+小时)?后重置/).waitFor()
+ await card.getByText(/约 \d+天后重置/).waitFor()
  await click('添加账号')
  await view('C')
  await button('关闭 成员C').last().click()

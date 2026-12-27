@@ -1,25 +1,34 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.5.0]
-param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.5.0')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.6.0]
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.6.0')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'
 $dist = Join-Path $desktop 'node_modules\electron\dist'
 $date = Get-Date -Format 'yyyyMMdd'
-$name = "多AI协作平台-$Version-$date"
+$name = '多AI协作平台'
 $outRoot = Join-Path $root '发行版'
-$out = Join-Path $outRoot $name
-$zip = Join-Path $outRoot "$name.zip"
-
+New-Item -ItemType Directory -Path $outRoot -Force | Out-Null
+if ((Get-Item -LiteralPath $outRoot).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw '发行目录不可为链接' }
+$live = Join-Path $outRoot $name
+$bundle = "$live.zip"
 if (-not (Test-Path (Join-Path $dist 'electron.exe'))) { throw "找不到 Electron 本体: $dist" }
-
-# 保留同名旧包，重建时另存
-if ((Test-Path -LiteralPath $out) -or (Test-Path -LiteralPath $zip)) {
-  $name += '-' + (Get-Date -Format 'HHmmssfff')
-  $out = Join-Path $outRoot $name
-  $zip = Join-Path $outRoot "$name.zip"
+function Confirm-ReleaseIdle {
+  if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $live "$name.exe") }) {
+    throw '请保存草稿并正常退出当前发行版后再更新。'
+  }
 }
-New-Item -ItemType Directory -Path $out | Out-Null
+Confirm-ReleaseIdle
+$stage = Join-Path $outRoot ('.build-' + [guid]::NewGuid().ToString('N'))
+$out = Join-Path $stage $name
+$zip = "$out.zip"
+$old = Join-Path $stage 'previous'
+$oldZip = "$old.zip"
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+$stage = (Resolve-Path -LiteralPath $stage).Path
+if ((Split-Path $stage -Parent) -ne $outRoot) { throw '临时路径异常' }
+$keep = $false
+try {
 
 # 1. Electron 本体
 Copy-Item -Path (Join-Path $dist '*') -Destination $out -Recurse -Force
@@ -75,12 +84,50 @@ $readme = @"
 "@
 [IO.File]::WriteAllText((Join-Path $out '使用说明.txt'), $readme, [Text.UTF8Encoding]::new($false))
 
+$managed = @(Get-ChildItem -LiteralPath $out -File -Recurse -Force | ForEach-Object { $_.FullName.Substring($out.Length+1) })
+[IO.File]::WriteAllText((Join-Path $out 'release-files.json'), (ConvertTo-Json -InputObject $managed), [Text.UTF8Encoding]::new($false))
+
 # 4. 压缩
 Compress-Archive -LiteralPath $out -DestinationPath $zip -CompressionLevel Optimal
 
+# 固定目录只替换本脚本管理的发行文件，不清理未知文件。
+Confirm-ReleaseIdle
+if (Test-Path -LiteralPath $live) {
+  if (((Get-Item -LiteralPath $live).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+      (Get-ChildItem -LiteralPath $live -Recurse -Force -Attributes ReparsePoint)) { throw '原目录包含链接' }
+  $manifest = Join-Path $live 'release-files.json'
+  $managed = @(Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json)
+  foreach ($item in Get-ChildItem -LiteralPath $live -File -Recurse -Force) {
+    if ($item.FullName -ne $manifest -and $item.FullName.Substring($live.Length+1) -notin $managed) { throw '发行目录中存在额外文件，请先移出' }
+  }
+} elseif (Test-Path -LiteralPath $bundle) { throw '固定 ZIP 缺少配套目录，请先核对' }
+if (Test-Path -LiteralPath $bundle) {
+  if (-not (Test-Path -LiteralPath $bundle -PathType Leaf) -or ((Get-Item -LiteralPath $bundle).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'ZIP 路径异常' }
+}
+$keep = $true
+try {
+  if (Test-Path -LiteralPath $live) { [IO.Directory]::Move($live,$old) }
+  if (Test-Path -LiteralPath $bundle) { [IO.File]::Move($bundle,$oldZip) }
+  [IO.Directory]::Move($out,$live)
+  [IO.File]::Move($zip,$bundle)
+} catch {
+  if (-not (Test-Path -LiteralPath $out)) { [IO.Directory]::Move($live,$out) }
+  if (Test-Path -LiteralPath $oldZip) { [IO.File]::Move($oldZip,$bundle) }
+  if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old,$live) }
+  $keep = $false
+  throw
+}
+$keep = $false
+$out = $live
+$zip = $bundle
 $folderMB = '{0:N1}' -f ((Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
 $zipMB = '{0:N1}' -f ((Get-Item -LiteralPath $zip).Length / 1MB)
 Write-Output "OUT=$out"
 Write-Output "ZIP=$zip"
 Write-Output "FOLDER_MB=$folderMB"
 Write-Output "ZIP_MB=$zipMB"
+} finally {
+  if (-not $keep -and (Split-Path $stage -Parent) -eq $outRoot -and (Split-Path $stage -Leaf) -match '^\.build-[a-f0-9]{32}$') {
+    Remove-Item -LiteralPath $stage -Recurse -Force
+  }
+}

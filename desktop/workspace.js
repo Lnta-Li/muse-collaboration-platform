@@ -17,7 +17,7 @@ const closedTabs=[]
 const opened=new Set(),loading=new Set(),cards=new Map(),tabs=new Map(),unread=new Map()
 function syncState(){
  if(!model||!selected)return
- const payload={op:'ui',opened:[...opened],activeId:selected,mode}
+ const payload={op:'ui',opened:[...opened],activeId:selected,mode,cardSize:grid.dataset.size}
  const key=JSON.stringify(payload)
  if(key===lastUi)return
  lastUi=key
@@ -66,13 +66,12 @@ function accountName(id){
  return s.email||s.name||'待登录账号'
 }
 const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
-function remainText(target,approx=false){
- if(!Number.isFinite(target))return '未知'
- const ms=target-Date.now()
- if(ms<=0)return '已到期，待刷新'
- const mins=Math.ceil(ms/60000),d=Math.floor(mins/1440),h=Math.floor(mins%1440/60),m=mins%60
- const body=d?d+'天'+(h?h+'小时':''):h?h+'小时'+(m?m+'分钟':''):m+'分钟'
- return (approx?'约':'')+body
+function countdown(target,approx=false,now=Date.now()){
+ if(!Number.isFinite(target))return '重置时间未知'
+ const hours=(target-now)/3600000
+ if(hours<=0)return '到期待核实'
+ const unit=hours>=24?Math.floor(hours/24)+'天':Math.ceil(hours)+'小时'
+ return (approx?'约 ':'')+unit+'后重置'
 }
 // 周额度重置页面只给日期（如「12月27日」），无时刻时按当天中午约算并标注「约」
 function resetTarget(text,observed){
@@ -184,14 +183,6 @@ function metric(box,label,cls,id){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg')
  svg.setAttribute('viewBox','0 0 100 100')
  svg.setAttribute('aria-hidden','true')
- const gradient=document.createElementNS(svg.namespaceURI,'linearGradient')
- gradient.id='ring-'+cls+'-'+id
- gradient.setAttribute('x2','85%');gradient.setAttribute('y2','100%')
- for(const offset of ['0%','100%']){
-   const stop=document.createElementNS(svg.namespaceURI,'stop')
-   stop.setAttribute('offset',offset);gradient.append(stop)
- }
- svg.append(gradient)
  const circle=()=>{
    const c=document.createElementNS(svg.namespaceURI,'circle')
    for(const [k,v] of Object.entries({cx:50,cy:50,r:45,pathLength:100}))c.setAttribute(k,v)
@@ -199,7 +190,6 @@ function metric(box,label,cls,id){
  }
  circle()
  const bar=circle()
- bar.setAttribute('stroke','url(#'+gradient.id+')')
  track.append(svg)
  const value=node(track,'b'),num=node(value,'span'),hint=node(value,'em')
  const row=node(area,'div','','category')
@@ -212,7 +202,8 @@ function metric(box,label,cls,id){
    hint.textContent=source
    num.textContent=known?String(percent):'未知'
    if(known)node(num,'sup','%')
-   area.classList.toggle('low',known&&percent<=15)
+   area.style.setProperty('--fill',known?quotaColor(percent):'var(--border)')
+   track.classList.toggle('empty',known&&percent===0)
    area.classList.toggle('stale',stale)
    track.classList.toggle('unknown',!known)
    if(known)track.setAttribute('aria-valuenow',percent)
@@ -226,16 +217,15 @@ function metric(box,label,cls,id){
    if(edit)edit.title=area.title
  }
 }
+function quotaColor(percent){
+ const p=Math.max(0,Math.min(100,percent))
+ // Hue interpolation through CSS orange (#ffa500) keeps the midpoint bright.
+ const orange=60*165/255
+ return 'hsl('+(p<=50?orange*p/50:orange+(120-orange)*(p-50)/50)+' 100% 50%)'
+}
 function resetLabel(text,at){
  const target=resetTarget(text,at)
- if(!target)return text?String(text):'重置时间未知'
- if(target.approx){
-   const d=new Date(target.t),today=new Date()
-   const days=Math.round((d.setHours(0,0,0,0)-today.setHours(0,0,0,0))/86400000)
-   if(days<0)return '到期待核实'
-   return (days===0?'今天':days===1?'明天':(d.getMonth()+1)+'月'+d.getDate()+'日')+'重置'
- }
- return target.t<=Date.now()?'到期待核实':remainText(target.t)+'后重置'
+ return target?countdown(target.t,target.approx):'重置时间未知'
 }
 function buildCard(id){
  const art=node(grid,'article'),head=node(art,'div','','identity')
@@ -266,21 +256,27 @@ function buildCard(id){
      const percent=Number.isFinite(used)?Math.round((100-used)*100)/100:null
      draw(percent,percent==null?'':old?'上次':'',percent==null?'':detail,[tooltip,s[key+'At']?'读取于 '+stamp(s[key+'At']):''].filter(Boolean).join(' · '),old&&percent!=null)
    }
-   observed('week',week,resetLabel(s.reset,s.weekAt||s.at),'免费周额度 · '+(s.reset||'重置时间未知'))
+   observed('week',week,resetLabel(s.reset,s.weekAt||s.at),'免费周额度')
    const bonusReset=resetLabel(s.bonusReset,s.bonusAt||s.at)
-   observed('bonus',extra,s.balance?s.balance:bonusReset,'额外使用额度 · '+bonusReset)
+   observed('bonus',extra,bonusReset==='重置时间未知'&&s.balance?s.balance:bonusReset,['额外使用额度',s.balance,bonusReset].filter(Boolean).join(' · '))
    const due=v.due||v.cycle&&v.cycle+604800000
    const expired=due&&now>=due
    const pct=expired?null:v.percent
    const origin=pct===0?(v.source==='auto'?'提示耗尽':'手动耗尽'):pct===100?'已确认':pct!=null?'估算':''
-   const info=expired?'到期待核实':v.seconds&&!v.start&&!v.capacity?'观测 '+Math.round(v.seconds)+' 秒 · 待校准':due?'约 '+remainText(due)+'后重置':v.confirmed?'可用，余量未知':'待校准'
-   film(pct,origin,info,[due?'预计重置 '+stamp(due):'',v.seconds?'累计观测 '+Math.round(v.seconds)+' 秒':'','点击视频环校正记录'].filter(Boolean).join(' · '),!!expired)
+   const info=expired?'到期待核实':v.seconds&&!v.start&&!v.capacity?'观测 '+Math.round(v.seconds)+' 秒 · 待校准':due?countdown(due,true):v.confirmed?'可用，余量未知':'待校准'
+   film(pct,origin,info,[due?'按视频周期估算':'',v.seconds?'累计观测 '+Math.round(v.seconds)+' 秒':'','点击视频环校正记录'].filter(Boolean).join(' · '),!!expired)
    time.textContent=loading.has(id)?'正在刷新':s.at?(stale?'上次 ':'更新 ')+new Date(s.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'未同步'
    time.title=s.at?stamp(s.at):'尚无读数'
    refresh.disabled=loading.has(id)
    refresh.classList.toggle('spinning',refresh.disabled)
  }}
 }
+const sizes=[...document.querySelectorAll('[data-size-option]')]
+function applySize(size){
+ grid.dataset.size=sizes.some(b=>b.dataset.sizeOption===size)?size:'medium'
+ for(const b of sizes)b.setAttribute('aria-pressed',String(b.dataset.sizeOption===grid.dataset.size))
+}
+for(const b of sizes)b.onclick=()=>{applySize(b.dataset.sizeOption);syncState()}
 let scope='all'
 const filters=[...document.querySelectorAll('[data-scope]')]
 for(const f of filters)f.onclick=()=>{
@@ -420,6 +416,7 @@ setInterval(()=>{if(model&&mode)render()},60000)
 run(async()=>{
  model=await call('accounts')
  const saved=model.ui||{}
+ applySize(saved.cardSize)
  const restored=(saved.opened||[]).filter(id=>member(id)&&!member(id).hidden)
  if(restored.length){
    for(const id of restored.includes(mainId())?restored:[mainId(),...restored])opened.add(id)

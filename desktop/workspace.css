@@ -66,7 +66,27 @@ h1{font-size:30px;margin:0;letter-spacing:-.6px}
 .heading button,.actions button{padding:7px 13px;border-radius:11px}.heading .iconBtn{width:34px;height:34px;padding:0;color:var(--muted);flex:none}
 .primary{color:white;background:var(--button)}
 .primary:hover{background:#0454b3}
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(350px,100%),1fr));gap:20px}
+.guide .sizes{margin-left:auto}
+.guide .sizes button[data-size-option]{padding:0;width:36px}
+.guide .sizes button[aria-pressed=true] svg{color:var(--accent)}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--card,350px),100%),1fr));gap:20px}
+#grid[data-size=large]{--card:440px;--ring:116px}
+#grid[data-size=large] article{padding:28px 26px 20px}
+#grid[data-size=large] .identity .avatar{width:66px;height:66px}
+#grid[data-size=large] .metrics{margin-block:30px 26px}
+#grid[data-size=large] :is(.category,.metric small){font-size:14px}
+#grid[data-size=small]{--card:288px;--ring:72px;gap:12px}
+#grid[data-size=small] article{padding:14px 12px 10px;border-radius:22px}
+#grid[data-size=small] .identity{gap:8px;padding-inline:0}
+#grid[data-size=small] .identity .avatar{width:38px;height:38px}
+#grid[data-size=small] h2{font-size:16px}
+#grid[data-size=small] .idtext small{font-size:11px}
+#grid[data-size=small] .metrics{margin:14px -5px 12px}
+#grid[data-size=small] .category{font-size:12px;margin-top:5px}
+#grid[data-size=small] .metric small{font-size:11px}
+#grid[data-size=small] .meta{gap:1px;padding-top:8px}
+#grid[data-size=small] .open{padding-inline:12px;margin-left:2px}
+#grid[data-size=small] .track em{font-size:10px;margin-top:0}
 article,dialog{padding:21px;background:var(--sheet);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);min-width:0}
 article{
  border:none;border-radius:28px;overflow:hidden;padding:22px 20px 14px;
@@ -87,17 +107,13 @@ small,.meta{color:var(--muted);font-size:12px}
 .badge{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:6px;white-space:nowrap}
 .badge:before{content:'';width:7px;height:7px;background:currentColor;border-radius:50%}
 .online{color:var(--good)}.warning,.stale{color:var(--warn)}
-.metric{--fill:var(--week);text-align:center;position:relative;min-width:0;container-type:inline-size}
-.metric.bonus{--fill:var(--bonus)}.metric.video{--fill:var(--film)}
-.metric.low{--fill:var(--low);color:var(--warn)}
-.metric.stale{--fill:var(--muted);color:var(--muted)}
-.track{position:relative;display:grid;place-items:center;width:min(78%,92px);aspect-ratio:1;margin:auto}
+.metric{text-align:center;position:relative;min-width:0;container-type:inline-size}
+.metric.stale{color:var(--muted)}
+.track{position:relative;display:grid;place-items:center;width:min(78%,var(--ring,92px));aspect-ratio:1;margin:auto}
 .track svg{position:absolute;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:8;stroke:color-mix(in srgb,var(--fill) 11%,var(--sheet))}
-.track stop{stop-color:var(--fill)}
-.track stop+stop{stop-color:color-mix(in srgb,var(--fill) 64%,#8cf4ff)}
-.metric.video:not(.low,.stale) stop+stop{stop-color:#d08bea}
-.metric.low stop+stop{stop-color:#ffb45d}
-.track circle+circle{stroke-linecap:round}
+.track circle+circle{stroke:var(--fill);stroke-linecap:round}
+.track.empty svg{stroke:var(--fill);stroke-dasharray:2 1.5;stroke-width:6}
+.track.empty b{color:light-dark(#c80000,#ff7777)}
 .track sup{font-size:.64em;vertical-align:baseline;margin-left:1px;font-weight:600}
 .track.unknown svg{stroke:var(--border);stroke-width:5;stroke-dasharray:1 3;stroke-linecap:round}
 .track b{font-size:min(21cqw,24px);font-weight:650;letter-spacing:-.7px;line-height:1.1}
@@ -109,7 +125,7 @@ small,.meta{color:var(--muted);font-size:12px}
 .metric.video button.icon{position:absolute;inset:0;width:100%;height:100%;border-radius:20px;align-items:flex-start;justify-content:flex-end}
 .metric.video button.icon svg{width:13px;opacity:0}
 .metric.video button.icon:is(:hover,:focus-visible) svg{opacity:1}
-.metric.video button.icon:hover{background:color-mix(in srgb,var(--film) 5%,transparent)}
+.metric.video button.icon:hover{background:color-mix(in srgb,var(--fill) 6%,transparent)}
 .meta{padding-top:12px;gap:3px;border-top:1px solid color-mix(in srgb,var(--border) 70%,transparent)}
 .meta span{margin-right:auto;white-space:nowrap}
 .meta button{border-radius:99px}
