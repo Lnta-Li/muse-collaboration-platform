@@ -1,6 +1,6 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.6.0]
-param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.6.0')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.6.1]
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.6.1')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'

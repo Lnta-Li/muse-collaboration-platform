@@ -202,8 +202,7 @@ function metric(box,label,cls,id){
    hint.textContent=source
    num.textContent=known?String(percent):'未知'
    if(known)node(num,'sup','%')
-   area.style.setProperty('--fill',known?quotaColor(percent):'var(--border)')
-   track.classList.toggle('empty',known&&percent===0)
+   bar.style.stroke=known&&percent>0?quotaColor(percent):'none'
    area.classList.toggle('stale',stale)
    track.classList.toggle('unknown',!known)
    if(known)track.setAttribute('aria-valuenow',percent)
@@ -217,11 +216,15 @@ function metric(box,label,cls,id){
    if(edit)edit.title=area.title
  }
 }
+// Interpolate between deliberately muted stops without sweeping through neon yellow.
+const quotaPalette=[
+ [222,76,83],[230,112,73],[226,149,55],[106,173,114],[27,166,123]
+]
 function quotaColor(percent){
- const p=Math.max(0,Math.min(100,percent))
- // Hue interpolation through CSS orange (#ffa500) keeps the midpoint bright.
- const orange=60*165/255
- return 'hsl('+(p<=50?orange*p/50:orange+(120-orange)*(p-50)/50)+' 100% 50%)'
+ const step=Math.min(100,Math.max(0,percent))/25
+ const index=Math.min(3,Math.floor(step)),fraction=step-index
+ const rgb=quotaPalette[index].map((v,i)=>Math.round(v+(quotaPalette[index+1][i]-v)*fraction))
+ return 'rgb('+rgb.join(', ')+')'
 }
 function resetLabel(text,at){
  const target=resetTarget(text,at)
@@ -246,7 +249,7 @@ function buildCard(id){
  return {art,paint(){
    const s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
-   avatar(pic,id);art.style.setProperty('--tone',String((list().findIndex(x=>x.id===id)*73+221)%360));title.textContent=title.title=name(id)
+   avatar(pic,id);title.textContent=title.title=name(id)
    subtitle.textContent=subtitle.title=accountName(id)+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=unread.get(id)?'新消息':label
    badge.className='badge '+(unread.get(id)?'new':color)

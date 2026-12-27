@@ -68,7 +68,20 @@ async function round(reopen){
    assert(widths[0]>widths[1]&&widths[1]>widths[2])
    assert.deepEqual(await p.evaluate(()=>[0,50,100].map(x=>{
      const el=document.createElement('div');el.style.color=quotaColor(x);return el.style.color
-   })),['rgb(255, 0, 0)','rgb(255, 165, 0)','rgb(0, 255, 0)'])
+   })),['rgb(222, 76, 83)','rgb(226, 149, 55)','rgb(27, 166, 123)'])
+   assert(await p.evaluate(()=>{
+     const box=document.createElement('div')
+     document.body.append(box)
+     const draw=metric(box,'本周','week','fixture')
+     const [base,bar]=box.querySelectorAll('circle')
+     const track=getComputedStyle(base).stroke
+     for(const value of [100,3,0,null,50,0]){
+       draw(value,'','')
+       if(getComputedStyle(base).stroke!==track||getComputedStyle(base).strokeDasharray!=='none')return false
+       if(value?getComputedStyle(bar).stroke!==quotaColor(value):getComputedStyle(bar).stroke!=='none'||getComputedStyle(bar).visibility!=='hidden')return false
+     }
+     box.remove();return true
+   }))
    assert.deepEqual(await p.evaluate(()=>[0,.01,12,24,147].map(h=>countdown(h*3600000,false,0))),['到期待核实','1小时后重置','12小时后重置','1天后重置','6天后重置'])
    console.log('PASS quota colors, countdown thresholds and card sizes')
  }
