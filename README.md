@@ -1,4 +1,4 @@
-# 多 AI 协作平台 · Muse 桌面工作台 V1.6.1
+# 多 AI 协作平台 · Muse 桌面工作台 V1.7.14
 
 面向 Windows 10 / 11 的 Electron 桌面应用。最多启用 10 个成员，每个成员使用独立持久分区，主账号固定。日常工作在原生 Muse 页面完成，成员间协作使用官方 Muse Network。
 
@@ -54,6 +54,7 @@
 |文件（相对 desktop）|职责|
 |---|---|
 |workbench.cjs、sessions.cjs、preload.cjs|生命周期、视图、消息校验、分区与权限|
+|window-policy.cjs、automation.cjs、automation-core.cjs、relay-client.cjs|窗口状态机、Agent 自动化接口契约与中继客户端|
 |workspace.html / js / css、settings.js|标签、账号卡片、搜索筛选、设置与提醒|
 |browser.html / js / css、browser-preload.cjs|成员浏览器界面及通信|
 |downloads.cjs、alerts.cjs|下载目录和文件进度、按账号合并与响应通知|

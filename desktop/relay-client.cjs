@@ -243,16 +243,50 @@ class RelayClient{
         this.lastSeen=Date.now()
         backoff=1000
         if(data.command&&data.command.id){
-          // scope 由中继按令牌判定(管理员/成员);旧版中继无 scope,按管理员兼容。
-          const result=await this.execute(data.command.command||{},data.command.scope||{type:'admin'})
-            .catch(e=>({ok:false,error:String(e.message||e)}))
-          await fetch(config.url+'/device/result',{
-            method:'POST',
-            headers:{'content-type':'application/json','x-relay-token':config.token},
-            body:JSON.stringify({id:data.command.id,result}),
-            signal:AbortSignal.timeout(15000)
-          }).catch(()=>{})
-          this.lastSeen=Date.now()
+          // 并发执行(上限 4):长写操作不堵住其他成员的 state/screenshot;
+          // 写串行由执行器按成员队列保证。scope 由中继按令牌判定。
+          if(!this._inFlight)this._inFlight=new Set()
+          while(this._inFlight.size>=4)await Promise.race(this._inFlight)
+          const task=(async()=>{
+            const result=await this.execute(data.command.command||{},data.command.scope||{type:'admin'})
+              .catch(e=>({ok:false,code:'automation_error',layer:'automation',error:String(e.message||e)}))
+            // 回传兜底:旧中继回传上限 1MB,大截图 dataUrl 会被拒/断连,
+            // 控制端只能干等 60s device timeout。回传失败且结果带图片时,
+            // 剥离 dataUrl(保留 file/path 与元信息)立即重试,让控制端拿到
+            // 「已落盘未回传图片」的明确结果而不是超时。
+            let payload=result,stripped=false
+            for(let attempt=0;attempt<3;attempt++){
+              try{
+                const r=await fetch(config.url+'/device/result',{
+                  method:'POST',
+                  headers:{'content-type':'application/json','x-relay-token':config.token},
+                  body:JSON.stringify({id:data.command.id,result:payload}),
+                  signal:AbortSignal.timeout(15000)})
+                if(r.ok)break
+                if(this.log)this.log({relayResultError:'http '+r.status,action:data.command.command?.action,
+                  bytes:payload?.image?.bytes,strippedImage:stripped})
+                if(!stripped&&payload?.image?.dataUrl){
+                  stripped=true
+                  payload={...payload,imageOmitted:true,
+                    image:{...payload.image,dataUrl:undefined},
+                    returnNote:'image dataUrl omitted: relay result body limit; screenshot saved at path'}
+                  continue}
+                break
+              }catch(e){
+                if(this.log)this.log({relayResultError:String(e.message||e),action:data.command.command?.action,
+                  bytes:payload?.image?.bytes,strippedImage:stripped})
+                if(!stripped&&payload?.image?.dataUrl){
+                  stripped=true
+                  payload={...payload,imageOmitted:true,
+                    image:{...payload.image,dataUrl:undefined},
+                    returnNote:'image dataUrl omitted: relay result body limit; screenshot saved at path'}
+                  continue}
+                if(attempt>=1)break
+              }
+            }
+            this.lastSeen=Date.now()
+          })()
+          this._inFlight.add(task);task.finally(()=>this._inFlight.delete(task))
         }
       }catch(e){
         if(gen!==this.generation||ctrl.signal.aborted)return

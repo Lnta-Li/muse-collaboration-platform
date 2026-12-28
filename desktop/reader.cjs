@@ -96,8 +96,10 @@ async function portrait(wc,fixture){
 async function read(partition,fixture,job){
   const webPreferences={...prefs(partition),backgroundThrottling:false}
   if(job.identity&&!fixture)webPreferences.preload=require('node:path').join(__dirname,'portrait-preload.cjs')
-  const w=new BrowserWindow({show:false,width:1360,height:900,webPreferences})
+  // 辅助读数窗:不进任务栏/Alt+Tab、不可聚焦、静音,不打扰用户
+  const w=new BrowserWindow({show:false,width:1360,height:900,skipTaskbar:true,focusable:false,webPreferences})
   const wc=w.webContents
+  try{wc.setAudioMuted(true)}catch{}
   restrict(wc,()=>{},true)
   const timer=setTimeout(()=>{if(!w.isDestroyed())w.destroy()},70000)
   const ret={}

@@ -75,12 +75,15 @@ function reply(res,code,obj){
   res.writeHead(code,{'content-type':'application/json','content-length':Buffer.byteLength(body)})
   res.end(body)
 }
-function readBody(req){
+function readBody(req,limit=1e6){
   return new Promise((resolve,reject)=>{
-    let body=''
-    req.on('data',c=>{body+=c;if(body.length>1e6){req.destroy();reject(Error('too large'))}})
-    req.on('end',()=>{try{resolve(body?JSON.parse(body):{})}catch{reject(Error('bad json'))}})
-    req.on('error',reject)
+    let body='',done=false
+    req.on('data',c=>{if(done)return;body+=c
+      if(body.length>limit){done=true;req.pause()
+        reject(Object.assign(Error('body too large (limit '+limit+' bytes)'),{status:413,code:'too_large'}))}})
+    req.on('end',()=>{if(done)return;done=true
+      try{resolve(body?JSON.parse(body):{})}catch{reject(Object.assign(Error('bad json'),{status:400,code:'bad_json'}))}})
+    req.on('error',e=>{if(!done){done=true;reject(e)}})
   })
 }
 const log=(...a)=>console.log(new Date().toISOString(),...a)
@@ -120,7 +123,7 @@ const server=http.createServer(async(req,res)=>{
         return reply(res,200,{ok:true,admin:true,members:Object.keys(tokenState.members).sort()})
       }
       if(pathname==='/device/result'){
-        const d=await readBody(req)
+        const d=await readBody(req,16e6) // 截图 dataUrl 可达数 MB
         const p=pending.get(d.id)
         if(p){pending.delete(d.id);clearTimeout(p.timer);p.resolve(d.result??{ok:false,error:'empty result'})}
         return reply(res,200,{ok:true})
@@ -130,7 +133,8 @@ const server=http.createServer(async(req,res)=>{
         const id=String(url.searchParams.get('device')||'default').slice(0,64)
         const dev=deviceOf(id)
         dev.lastSeen=Date.now()
-        if(dev.queue.length)return reply(res,200,{ok:true,command:dev.queue.shift()})
+        if(dev.queue.length){const item=dev.queue.shift();item.state='dispatched';item.dispatchedAt=Date.now()
+          return reply(res,200,{ok:true,command:item})}
         const wait=Math.min(30,Math.max(1,Number(url.searchParams.get('wait'))||25))*1000
         const command=await new Promise(resolve=>{
           const waiter={resolve,timer:null}
@@ -171,18 +175,36 @@ const server=http.createServer(async(req,res)=>{
           return reply(res,403,{ok:false,error:'forbidden: this token can only operate member '+scope.member,scope})
         command.member=scope.member
       }
+      // timeoutMs(操作级)与 timeoutSec(中继级)冲突时提前报错,不让中继先超时、
+      // 操作还在后台执行造成重复副作用
+      const relaySec=Math.min(120,Math.max(5,Number(d.timeoutSec)||60))
+      if(Number(command.timeoutMs)>0&&Number(command.timeoutMs)>relaySec*1000-5000)
+        return reply(res,400,{ok:false,code:'invalid_params',layer:'relay',stage:'validate',retryable:false,
+          error:'timeoutMs must be <= timeoutSec*1000-5000 (operation budget below relay budget)',
+          expected:{examples:[{action:'state',timeoutMs:45000,timeoutSec:60}]}})
       const dev=deviceOf(deviceId)
       const id=crypto.randomUUID()
-      const item={id,command,scope}
+      const item={id,command,scope,state:'queued',queuedAt:Date.now()}
+      // 超时分层:操作级(应用内,默认45s) < 中继级(默认60s) < 控制端。
+      // 超时错误说明卡在哪一层、命令是否已下发、能否重试,不再只报 device timeout。
+      const timeoutMs=relaySec*1000
       const result=await new Promise(resolve=>{
         const timer=setTimeout(()=>{
           pending.delete(id)
+          const wasQueued=dev.queue.some(q=>q.id===id)
           dev.queue=dev.queue.filter(q=>q.id!==id)
-          resolve({ok:false,error:'device timeout (app offline or busy)',deviceId})
-        },Math.min(120,Math.max(5,Number(d.timeoutSec)||60))*1000)
+          resolve({ok:false,code:'timeout',layer:'relay',
+            stage:wasQueued?'queued':'dispatched',
+            error:wasQueued?'relay timeout: command never picked up (app offline or not polling)'
+              :'relay timeout: command dispatched but no result yet (app busy or operation still running)',
+            deviceId,timeoutMs,elapsedMs:Date.now()-item.queuedAt,
+            retryable:wasQueued,mayHaveExecuted:!wasQueued,
+            hint:wasQueued?'check /device/status; safe to retry once app is online'
+              :'command may still be executing; do NOT blindly retry write operations, check state first'})
+        },timeoutMs)
         pending.set(id,{resolve,timer,deviceId})
         const waiter=dev.waiters.shift()
-        if(waiter){clearTimeout(waiter.timer);waiter.resolve(item)}
+        if(waiter){clearTimeout(waiter.timer);item.state='dispatched';item.dispatchedAt=Date.now();waiter.resolve(item)}
         else dev.queue.push(item)
       })
       log('command',deviceId,scope.type==='member'?scope.member:'admin',command.action,result&&result.ok!==false?'ok':'fail')
@@ -190,7 +212,9 @@ const server=http.createServer(async(req,res)=>{
     }
     return reply(res,404,{ok:false,error:'not found'})
   }catch(e){
-    return reply(res,400,{ok:false,error:String(e.message||e)})
+    if(res.writableEnded)return
+    return reply(res,e.status||400,{ok:false,code:e.code||'bad_request',layer:'relay',
+      retryable:false,error:String(e.message||e)})
   }
 })
 server.listen(PORT,HOST,()=>log('collab-relay listening on',HOST+':'+server.address().port))

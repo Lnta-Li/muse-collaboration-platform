@@ -144,7 +144,7 @@ function drawTabs(){
  $('#center').classList.toggle('on',mode)
  $('#center').setAttribute('aria-pressed',String(mode))
  $('#add').hidden=mode
- $('#downloadBadge').hidden=mode||!$('#downloadBadge').dataset.used
+ if(typeof paintDownloadBadge==='function')paintDownloadBadge()
  $('#center').title=mode?'返回工作区 · Esc':'协作中心 · Ctrl+Shift+A'
  $('#reload').title=mode?'刷新全部额度':'刷新当前页面 · F5'
  syncState()
@@ -339,7 +339,14 @@ function trigger(k){
    }
    if(k==='center')return mode?show(selected):center()
    if(k==='reload')return mode?call('refresh'):call('reload')
-   if(k==='downloads'){await prepareDialog();return downloadPanel()}
+   if(k==='downloads'){
+     // 顶栏/中心下载按钮与 Ctrl J:弹浏览器式下载面板(当前成员),不再打开设置模态。
+     if(typeof markDownloadsSeen==='function')markDownloadsSeen(selected)
+     const btnEl=mode?$('#downloads'):$('#downloadBadge')
+     const r=btnEl.getBoundingClientRect()
+     return call('downloadPanel',{id:selected,anchor:r.width?{right:r.right,bottom:r.bottom}:null})
+   }
+   if(k==='downloadSettings'){await prepareDialog();return openSettings('download')}
    if(k==='add'||k==='settings'){if(!mode)await center();return k==='add'?addAccount():settings()}
    const ids=[...opened]
    await show(ids[(ids.indexOf(selected)+(k==='next'?1:-1)+ids.length)%ids.length])
@@ -418,6 +425,7 @@ setInterval(()=>{if(model&&mode)render()},60000)
 run(async()=>{
  try{const v=await call('version');if(v?.version)$('#appVersion').textContent='V'+String(v.version).replace(/^V/,'')}catch{}
  model=await call('accounts')
+ try{const ds=await call('downloads');if(typeof paintDownloads==='function')paintDownloads(ds)}catch{}
  const saved=model.ui||{}
  applySize(saved.cardSize)
  const restored=(saved.opened||[]).filter(id=>member(id)&&!member(id).hidden)

@@ -71,6 +71,15 @@ async function main(){
   assert.equal(style.animation,'none')
   assert(!/124,\s*92,\s*214/.test(style.whoColor),'who not purple: '+style.whoColor)
   console.log('PASS tab radius/no-animation/blue accent')
+  // 所有权隔离:AI 窗口里手动新建开独立用户窗口,后续标签操作在用户窗进行
+  await b.locator('#newTab').click()
+  for(let i=0;i<80;i++){
+    const wins=electron.windows().filter(w=>w.url().endsWith('/browser.html'))
+    if(wins.length>=2){b=wins[wins.length-1];break}
+    await sleep(100)}
+  b.setDefaultTimeout(10000)
+  await b.locator('.tab').first().waitFor()
+  console.log('PASS manual new tab from AI window opens separate user window')
   // 节点身份:标记首个标签节点,导航+title变化+弹窗后仍是同一节点
   await b.evaluate(()=>{document.querySelector('.tab').dataset.mark='keep-me';window.__tabNode=document.querySelector('.tab')})
   await b.locator('#address').fill(base+'/a');await b.locator('#address').press('Enter')

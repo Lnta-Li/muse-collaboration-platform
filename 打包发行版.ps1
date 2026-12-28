@@ -1,6 +1,6 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.7.10]
-param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.7.10')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.7.14]
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.7.14')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'
@@ -46,7 +46,7 @@ $app = Join-Path $out 'resources\app'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 $files = @(
   'workbench.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
-  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','menu.cjs','menu-preload.cjs','menu.html','signin.cjs','automation.cjs','automation-cli.cjs','vault.cjs','observe.cjs','preload.cjs',
+  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','menu.cjs','menu-preload.cjs','menu.html','signin.cjs','automation.cjs','automation-cli.cjs','automation-core.cjs','window-policy.cjs','vault.cjs','observe.cjs','preload.cjs',
   'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs','browser-store.cjs','relay-client.cjs','panel.html','panel.js','panel-preload.cjs'
 )
 foreach ($f in $files) {
@@ -55,6 +55,20 @@ foreach ($f in $files) {
   Copy-Item -LiteralPath $src -Destination $app -Force
 }
 Copy-Item -LiteralPath (Join-Path $desktop 'assets') -Destination $app -Recurse -Force
+# 运行时引用完整性:resources/app 内每个相对 require/preload 引用都必须存在
+foreach ($srcFile in Get-ChildItem -LiteralPath $app -File -Include *.cjs,*.js) {
+  $text = Get-Content -LiteralPath $srcFile.FullName -Raw -Encoding UTF8
+  foreach ($m in [regex]::Matches($text, "require\(['\""]\./([A-Za-z0-9_-]+\.cjs)['\""]\)")) {
+    if (-not (Test-Path (Join-Path $app $m.Groups[1].Value))) {
+      throw "发行包缺运行时模块: $($m.Groups[1].Value) (被 $($srcFile.Name) 引用,请同步打包白名单)"
+    }
+  }
+  foreach ($m in [regex]::Matches($text, "'([A-Za-z0-9_-]+-(?:preload)\.cjs|observe\.cjs)'")) {
+    if (-not (Test-Path (Join-Path $app $m.Groups[1].Value))) {
+      throw "发行包缺 preload 文件: $($m.Groups[1].Value) (被 $($srcFile.Name) 引用)"
+    }
+  }
+}
 # package.json: 入口指向 workbench.cjs
 $pkg = [ordered]@{
   name = 'muse-collaboration-workbench'

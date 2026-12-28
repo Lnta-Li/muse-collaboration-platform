@@ -152,13 +152,12 @@ async function main(){
     await panel.keyboard.press('Escape')
     await sleep(300)
     pass('real download + downloads panel completed state')
-    // 双身份同窗隔离(自动化开成员B标签)
+    // 所有权隔离:自动化开成员B进独立 AI 窗口,不进用户窗口
     const opened=await automation({member:'B',action:'open',url:base+'/set?v=B'})
     assert.equal(opened.ok,true,JSON.stringify(opened))
     assert.ok(opened.tabId)
-    await b.waitForFunction(()=>document.querySelectorAll('.tab').length===2)
-    const whos=await b.locator('.tab .who').allInnerTexts()
-    assert.notEqual(whos[0],whos[1],'tab identity labels differ: '+whos)
+    await sleep(500)
+    assert.equal(await b.locator('.tab').count(),1,'AI tab must not enter user window')
     const tabsB=await automation({member:'B',action:'tabs'})
     assert.equal(tabsB.tabs.length,1)
     assert.equal(tabsB.tabs[0].tabId,opened.tabId)
@@ -172,7 +171,7 @@ async function main(){
     st=await automation({member:'MAIN',action:'goto',url:base+'/read'})
     st=await automation({member:'MAIN',action:'state'})
     assert.match(st.text,/who=A\|A/)
-    pass('dual identity tabs isolated cookie/localStorage + labels')
+    pass('AI/user window ownership isolated cookie/localStorage')
     // 自动化安全规则不回退
     const pub=await automation({member:'MAIN',action:'publish'})
     assert.equal(pub.blocked,true)
@@ -180,8 +179,10 @@ async function main(){
     assert.equal(up.ok,false)
     assert.match(up.error,/whitelist/)
     pass('automation publish blocked + whitelist enforced')
-    // 标签右键菜单:分离为独立窗口(用户操作前先结束 AI 会话解锁,锁定期间标签不可点是设计)
+    // 标签右键菜单:分离为独立窗口(先在用户窗手动开第二个标签)
     await automation({member:'MAIN',action:'sessionEnd'});await sleep(500)
+    await b.locator('#newTab').click()
+    await b.waitForFunction(()=>document.querySelectorAll('.tab').length===2)
     await b.locator('.tab').nth(1).click({button:'right'})
     let menu
     for(let i=0;i<60;i++){

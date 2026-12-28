@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- AI cursor, equivalent recreation of ai-cursor.png. Hotspot (outer tip): x=37.7 y=28.7 of 256 (0.147, 0.112). -->
+  <defs>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="5" stdDeviation="11" flood-color="#2963ff" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <g filter="url(#glow)" stroke-linejoin="round">
+    <!-- white outline: same polygon, thick white stroke under blue fill -->
+    <path d="M49.6 36.1 L208.7 107.9 L162.3 134.3 L205.5 187.8 L175.5 205.2 L132.0 160.7 L103.1 204.5 Z"
+          fill="#ffffff" stroke="#ffffff" stroke-width="27.6"/>
+    <path d="M49.6 36.1 L208.7 107.9 L162.3 134.3 L205.5 187.8 L175.5 205.2 L132.0 160.7 L103.1 204.5 Z"
+          fill="#4670e2"/>
+  </g>
+</svg>

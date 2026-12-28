@@ -70,7 +70,7 @@ class Downloads{
    if(d.op==='openDownloads'){
      if(!available(this.config.folder)||await this.api.shell.openPath(this.config.folder))throw Error()
    }else if(d.op==='clearDownloads'){
-     for(const [id,row] of this.items)if(!row.item&&(!d.memberId||row.memberId===d.memberId))this.items.delete(id)
+     for(const [id,row] of this.items)if(!row.item&&(!d.memberId||!row.memberId||row.memberId===d.memberId))this.items.delete(id)
      this.persist()
    }else{
      const row=this.items.get(d.id)

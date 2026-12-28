@@ -23,6 +23,15 @@ const icons={
  '分离为独立窗口':'M8 4H20V16M4 8H16V20H4Z',
  '分离当前标签为独立窗口':'M8 4H20V16M4 8H16V20H4Z',
  '复制链接':'M10 8L13 5A4.3 4.3 0 0 1 19 11L16 14M8 10L5 13A4.3 4.3 0 0 0 11 19L14 16M9 15L15 9',
+ '复制链接地址':'M10 8L13 5A4.3 4.3 0 0 1 19 11L16 14M8 10L5 13A4.3 4.3 0 0 0 11 19L14 16M9 15L15 9',
+ '复制图片地址':'M10 8L13 5A4.3 4.3 0 0 1 19 11L16 14M8 10L5 13A4.3 4.3 0 0 0 11 19L14 16M9 15L15 9',
+ '重新加载':'M20 10A8 8 0 1 0 19 16M20 4V10H14',
+ '开启声音（当前标签）':'M4 9v6h4l5 4V5L8 9H4ZM16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11',
+ '网页静音（当前标签）':'M4 9v6h4l5 4V5L8 9H4ZM16 9l6 6M22 9l-6 6',
+ '悬浮小窗':'M4 5h16v11H4ZM13 12h5v3h-5Z',
+ '恢复窗口':'M8 4H20V16M4 8H16V20H4Z',
+ '下载图片':'M12 3V15M7 10L12 15L17 10M4 16V20H20V16',
+ '下载链接文件':'M12 3V15M7 10L12 15L17 10M4 16V20H20V16',
  '关闭标签页':'M6 6l12 12M18 6L6 18',
  '关闭其他标签页':'M6 6l12 12M18 6L6 18',
  '关闭右侧标签页':'M6 6l12 12M18 6L6 18',
@@ -47,7 +56,12 @@ ipcRenderer.on('show-items',(_,{token,items})=>{
    b.disabled=enabled===false;b.setAttribute('role','menuitem')
    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path')
    svg.setAttribute('viewBox','0 0 24 24')
-   p.setAttribute('d',icons[label]||icons[label.startsWith('下载')?'下载':label.startsWith('恢复缩放')?'在页面中查找':'链接'])
+   // 图标按标签精确映射;兜底只对语义明确的标签族生效,未知标签用中性圆点,
+   // 不再一律画成链条(重新加载/开启声音曾因此被误绘为链接图标)。
+   p.setAttribute('d',icons[label]||icons[label.startsWith('下载')?'下载'
+     :label.startsWith('恢复缩放')?'在页面中查找'
+     :label.includes('声音')||label.includes('静音')?'开启声音（当前标签）'
+     :label.includes('链接')?'链接':'M12 12h.1'])
    svg.append(p);b.append(svg,label)
    if(accelerator){
      const key=document.createElement('small')

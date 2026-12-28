@@ -251,14 +251,44 @@ function bytes(n){
  if(n<1048576)return (n/1024).toFixed(1)+' KB'
  return (n/1048576).toFixed(1)+' MB'
 }
+let downloadLastState=null,downloadSeenInit=false
+const downloadPrev=new Map(),downloadUnseen=new Set()
+const relevantDownloads=items=>items.filter(x=>!x.memberId||!selected||x.memberId===selected)
+function paintDownloadBadge(){
+ const badge=$('#downloadBadge'),state=downloadLastState
+ const items=state?relevantDownloads(state.items):[]
+ const running=items.filter(x=>x.active).length
+ const unseen=items.some(x=>downloadUnseen.has(x.id))
+ badge.dataset.used=items.length?'1':''
+ badge.hidden=mode||!items.length
+ badge.classList.toggle('ongoing',running>0)
+ badge.classList.toggle('unseen',unseen&&!running)
+ badge.title=(running?running+' 个文件下载中':unseen?'有新下载完成':'查看下载')+' · Ctrl J'
+ const centerBtn=$('#downloads')
+ const anyRunning=state?state.items.some(x=>x.active):false
+ const anyUnseen=state?state.items.some(x=>downloadUnseen.has(x.id)):false
+ centerBtn.classList.toggle('ongoing',anyRunning)
+ centerBtn.classList.toggle('unseen',anyUnseen&&!anyRunning)
+ centerBtn.title=(anyRunning?'文件下载中':anyUnseen?'有新下载完成':'查看下载')+' · Ctrl J'
+}
+function markDownloadsSeen(memberId){
+ const items=downloadLastState?downloadLastState.items:[]
+ for(const x of items)if(!memberId||!x.memberId||x.memberId===memberId)downloadUnseen.delete(x.id)
+ paintDownloadBadge()
+}
 function paintDownloads(state){
- const running=state.items.filter(x=>x.active).length
- $('#downloadBadge').dataset.used=state.items.length?'1':''
- $('#downloadBadge').hidden=mode||!state.items.length
- for(const id of ['downloads','downloadBadge']){
-   $('#'+id).classList.toggle('ongoing',running>0)
-   $('#'+id).title=(running?running+' 个文件下载中':'查看下载')+' · Ctrl J'
+ downloadLastState=state
+ // 新完成/失败且未查看的下载才点亮按钮;首次载入的既有记录不算未读。
+ const ids=new Set()
+ for(const x of state.items){
+   ids.add(x.id)
+   const prev=downloadPrev.get(x.id)
+   if(downloadSeenInit&&!x.active&&(prev===undefined||prev==='active'))downloadUnseen.add(x.id)
+   downloadPrev.set(x.id,x.active?'active':x.state)
  }
+ for(const id of [...downloadPrev.keys()])if(!ids.has(id)){downloadPrev.delete(id);downloadUnseen.delete(id)}
+ downloadSeenInit=true
+ paintDownloadBadge()
  const box=$('#downloadList')
  if(!box)return
  $('#folder').textContent=state.folder

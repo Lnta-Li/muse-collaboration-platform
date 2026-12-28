@@ -12,7 +12,8 @@ const icons={
  lock:'M7.2 11V8.2a4.8 4.8 0 0 1 9.6 0V11M5.6 11h12.8v9.2H5.6ZM12 15.1v2',
  globe:'M12 3.6a8.4 8.4 0 1 0 0 16.8 8.4 8.4 0 0 0 0-16.8M3.6 12h16.8M12 3.6c2.45 2.35 3.7 5.1 3.7 8.4s-1.25 6.05-3.7 8.4c-2.45-2.35-3.7-5.1-3.7-8.4S9.55 5.95 12 3.6Z',
  search:'M10.9 4.6a6.3 6.3 0 1 0 0 12.6 6.3 6.3 0 0 0 0-12.6M19.8 19.8l-4.5-4.5',
- winMin:'M5 12h14',winMax:'M6 6h12v12H6Z',winRestore:'M9 9h9v9H9ZM6 15V6h9',winClose:'M6.5 6.5l11 11M17.5 6.5l-11 11'
+ winMin:'M5 12h14',winMax:'M6 6h12v12H6Z',winRestore:'M9 9h9v9H9ZM6 15V6h9',winClose:'M6.5 6.5l11 11M17.5 6.5l-11 11',
+ mute:'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4ZM15.5 9.5l5 5M20.5 9.5l-5 5'
 }
 function icon(el,k,size=18){if(el.dataset.icon===k+size)return;el.dataset.icon=k+size;el.innerHTML=k==='menu'
  ?'<svg width="'+size+'" height="'+size+'" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>'
@@ -117,10 +118,12 @@ function renderTabs(){
    const fav=document.createElement('span');fav.className='fav'
    const who=document.createElement('span');who.className='who'
    const title=document.createElement('span');title.className='title'
+   const mute=document.createElement('span');mute.className='mute';mute.title='已静音 · 右键标签可开启声音';mute.hidden=true
+   icon(mute,'mute',13)
    const close=document.createElement('button');close.className='close';close.title='关闭标签页 · Ctrl W';close.setAttribute('aria-label','关闭标签页')
    icon(close,'close',11)
-   el.append(fav,who,title,close)
-   rec={el,fav,who,title,close,favKey:'',member:'',titleText:'',tip:''}
+   el.append(fav,who,title,mute,close)
+   rec={el,fav,who,title,mute,close,favKey:'',member:'',titleText:'',tip:'',muted:null}
    tabEls.set(t.id,rec)
    close.onclick=e=>{e.stopPropagation();cmd({op:'closeTab',tabId:t.id})}
    el.onclick=()=>{if(t.id!==activeTabId)cmd({op:'activateTab',tabId:t.id})}
@@ -128,10 +131,11 @@ function renderTabs(){
    el.oncontextmenu=e=>{e.preventDefault();cmd({op:'tabMenu',tabId:t.id})}
    el.onmousedown=e=>{if(e.button===1){e.preventDefault();cmd({op:'closeTab',tabId:t.id})}}
   }
-  const {el,fav,who,title}=rec
+  const {el,fav,who,title,mute}=rec
+  if(rec.muted!==!!t.muted){rec.muted=!!t.muted;mute.hidden=!t.muted}
   const cls='tab'+(t.id===activeTabId?' active':'')
   if(el.className!==cls)el.className=cls
-  const tip=(t.title||'新建网页')+' · '+t.member+(t.url?'\n'+t.url:'')
+  const tip=(t.title||'新建网页')+' · '+t.member+(t.muted?' · 已静音':'')+(t.url?'\n'+t.url:'')
   if(rec.tip!==tip){rec.tip=tip;el.title=tip}
   const favKey=t.loading?'spin':(t.favicon||'globe')
   if(rec.favKey!==favKey){

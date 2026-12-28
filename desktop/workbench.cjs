@@ -6,6 +6,7 @@ const {BrowserStore}=require('./browser-store.cjs')
 const {RelayClient}=require('./relay-client.cjs')
 const {randomUUID}=require('node:crypto')
 const {startAutomation}=require('./automation.cjs')
+const winPolicy=require('./window-policy.cjs')
 const {signIn}=require('./signin.cjs')
 const fs=require('node:fs'),path=require('node:path')
 const {pathToFileURL}=require('node:url')
@@ -23,7 +24,7 @@ initPermissions(home)
 app.setPath('userData',home)
 app.setPath('sessionData',home)
 app.setAppLogsPath(path.join(home,'logs'))
-if(process.platform==='win32')app.setAppUserModelId('com.muse.collaboration-workbench')
+if(process.platform==='win32')app.setAppUserModelId(winPolicy.APP_USER_MODEL_ID) // 所有顶层窗口同一 ID,任务栏正确分组折叠
 app.enableSandbox()
 if(!app.requestSingleInstanceLock()){app.quit();return}
 const url=pathToFileURL(path.join(__dirname,'workspace.html')).href
@@ -85,10 +86,14 @@ function updateDownloads(event){
    pushPanel()
  },180)
 }
+function presentMain(){
+ if(!win||win.isDestroyed())return
+ if(win.isMinimized())win.restore()
+ win.show();try{win.moveTop()}catch{};win.focus()
+}
 function activateMember(id){
  if(closing||!win||win.isDestroyed()||!members.has(id)||members.get(id).hidden)return
- if(win.isMinimized())win.restore()
- win.show();win.focus()
+ presentMain()
  notify(id,{activate:true})
 }
 const alerts=new AccountAlerts({
@@ -192,7 +197,7 @@ ipcMain.on('password-confirmed',e=>{
  if(!test&&!['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://auth.meta.com','https://accountscenter.meta.com','https://accountscenter.facebook.com'].includes(origin))return
  if(Date.now()-(passwordPrompts.get(m.id)||0)<60000)return
  passwordPrompts.set(m.id,Date.now())
- win.show();win.focus();notify(m.id,{passwordChanged:true})
+ notify(m.id,{passwordChanged:true});if(win.isMinimized()||!win.isFocused())try{win.flashFrame(true)}catch{} // 只提醒,不抢用户焦点
 })
 ipcMain.on('muse-signal',(e,type,value)=>{
  if(closing||e.senderFrame!==e.sender.mainFrame||(!test&&!isMuse(e.sender)))return
@@ -214,9 +219,15 @@ ipcMain.on('muse-signal',(e,type,value)=>{
    }
  }catch{notify(m.id,{error:'观测未保存'})}
 })
-function zoom(wc,delta){
+function zoom(wc,delta,entry){
+ // 悬浮模式页面缩放由基准宽 1024 锁定(Ctrl+/−/0 不生效),避免悬浮 zoom
+ // 写进前台记忆;恢复正常窗口后缩放快捷键照常。要看大先恢复窗口。
+ if(entry&&entry.mode==='float')return Math.round(wc.getZoomFactor()*100)
  const factor=delta===0?1:Math.min(3,Math.max(.5,Math.round((wc.getZoomFactor()+delta)*10)/10))
  wc.setZoomFactor(factor)
+ // 用户在前台调的缩放就是该标签的前台偏好:写入 frontZoom 单一事实源,
+ // 之后进出悬浮/导航重申都以它为准,不被 origin 记忆覆盖。
+ if(entry)for(const t of entry.tabs)if(t.view.webContents===wc)t.frontZoom=factor
  return Math.round(factor*100)
 }
 const zoomKeys={Equal:.1,NumpadAdd:.1,Minus:-.1,NumpadSubtract:-.1,Digit0:0,Numpad0:0}
@@ -358,7 +369,7 @@ function contextMenu(wc,p,member=null){
  while(items.length&&items[items.length-1].type==='separator')items.pop()
  if(items.length){
   const host=findTabByWc(wc)?.entry||[...browserWindows.values()].find(b=>b.win.webContents===wc)
-  popup(host?.win||win,wc,items)
+  popup(host?hostWin(host):win,wc,items) // 悬浮时父窗是悬浮窗,不是隐藏外壳
  }
 }
 function attachContextMenu(wc,member=null){wc.on('context-menu',(_e,p)=>contextMenu(wc,p,member))}
@@ -455,6 +466,11 @@ async function handle(d){
        return {ok:true,...await relay.rotateControlToken(scope)}
      }
    }catch(e){return {ok:false,message:String(e.message||e)}}
+ }
+ if(d.op==='downloadPanel'){
+   const a=d.anchor&&typeof d.anchor==='object'?d.anchor:null
+   const anchor=a?{right:+a.right,bottom:+a.bottom}:null
+   return showMainDownloadPanel(d.id,anchor)
  }
  if(downloadOps.has(d.op))return downloads.command(d,win)
  if(d.op==='permission'){
@@ -563,11 +579,9 @@ async function handle(d){
 // ===== 内部浏览器:多标签窗口,每标签绑定成员身份(session partition 隔离) =====
 // 新建默认同窗新标签;不同身份可同窗共存,标签以备注名+颜色标识防串号。
 const browserWindows=new Map() // shell webContents id -> entry
-let lastUserWin=null // 最近聚焦的非 AI 窗口(主窗口聊天等),AI 误激活时归还焦点
-app.on('browser-window-focus',(_e,w)=>{
- const isAi=[...browserWindows.values()].some(b=>b.owner==='ai'&&(b.win===w||b.floatWin===w))
- if(!isAi&&w&&!w.isDestroyed())lastUserWin=w
-})
+// 窗口呈现统一走 window-policy:用户意图与 Agent 意图分离。
+// 不再有"误激活归还焦点"逻辑——它会把 AI 窗口打到其他应用底层且与用户点击打架;
+// 焦点隔离靠 Agent 不主动激活 + CDP 输入通道实现。
 const browserUrl=pathToFileURL(path.join(__dirname,'browser.html')).href
 const panelUrl=pathToFileURL(path.join(__dirname,'panel.html')).href
 const browserStore=new BrowserStore(home)
@@ -615,6 +629,7 @@ function clampBrowserBounds(b={}){
 }
 function saveBrowserBounds(entry){
  const bw=entry.win
+ if(entry.owner==='ai')return // Agent 窗口尺寸不污染用户开窗记忆
  if(!bw||bw.isDestroyed()||bw.isMinimized()||entry.mode&&entry.mode!=='front')return
  try{
    // 最大化时 getNormalBounds 仍是还原尺寸,不会把尺寸记坏。
@@ -631,7 +646,7 @@ function sendTabs(entry,force=false){
  const payload={activeTabId:entry.activeTabId,tabs:entry.tabs.map(t=>({
    id:t.id,title:t.title||'新建网页',url:t.hasPage&&!t.view.webContents.isDestroyed()?t.view.webContents.getURL():'',
    member:memberLabel(t.member),color:memberColor(t.member),
-   favicon:t.favicon||'',loading:!!t.loading}))}
+   favicon:t.favicon||'',loading:!!t.loading,muted:!!t.muteState?.muted}))}
  const sig=JSON.stringify(payload)
  if(sig===entry._tabsSig)return
  const structural=force||!entry._tabsSig||entry._tabsCount!==payload.tabs.length||entry._tabsActive!==payload.activeTabId
@@ -656,12 +671,16 @@ function sendActive(entry){
  const sig=JSON.stringify(payload)
  if(sig!==entry._activeSig){entry._activeSig=sig;sendTo(entry,payload)}
  if(!entry.win.isDestroyed())
-   entry.win.setTitle((tab.hasPage?(tab.title||'网页'):'新建网页')+' · '+memberLabel(tab.member))
+   entry.win.setTitle((entry.owner==='ai'?'AI · ':'')+(tab.hasPage?(tab.title||'网页'):'新建网页')+' · '+memberLabel(tab.member))
 }
 function fitBrowser(entry){
- if(!entry||!entry.win||entry.win.isDestroyed())return
+ if(!entry||!entry.win||entry.win.isDestroyed())return false
  if(entry.floatWin&&!entry.floatWin.isDestroyed()){
+   // 最小化中/尺寸未定型时不写 bounds:此时 contentSize 是假尺寸,
+   // 写下去视图被压成 0 或错位,任务栏恢复后只剩透明框(拖拽才恢复)。
+   if(entry.floatWin.isMinimized())return false
    const [w,h]=entry.floatWin.getContentSize()
+   if(!winPolicy.decideRelayout({mode:'float',width:w,height:h}).apply)return false
    const inset=entry.session?4:0
    const webBounds={x:inset,y:inset,width:Math.max(0,w-inset*2),height:Math.max(0,h-inset*2)}
    for(const t of entry.tabs){
@@ -671,9 +690,16 @@ function fitBrowser(entry){
      try{t.view.setBorderRadius(10)}catch{}t.view.setBounds(webBounds) // 全部标签保持布局,用户切走时 AI 继续操作
    }
    fitAiViews(entry,webBounds,w,h)
-   return
+   // 会话内缩(0<->4px)引起的宽度小变化同步定型 zoom,避免 locate 后
+   // 120ms 节流窗口内视口漂移点偏;拖拽大变化仍节流跟随防抖动。
+   if(entry._floatWebW!=null&&Math.abs(webBounds.width-entry._floatWebW)<=16)applyFloatZoom(entry)
+   else scheduleFloatZoom(entry)
+   entry._floatWebW=webBounds.width
+   return true
  }
+ if(entry.win.isMinimized())return false
  const [w,h]=entry.win.getContentSize()
+ if(!winPolicy.decideRelayout({mode:'front',width:w,height:h}).apply)return false
  const top=entry.chromeH||88
  // 胶囊悬浮叠网页底部不占布局:网页视图底部恢复 6px,不再内缩 64px(免裁切+底部白条)
  const inset=entry.session?4:6
@@ -686,6 +712,31 @@ function fitBrowser(entry){
    t.view.setBounds(webBounds)
  }
  fitAiViews(entry,webBounds,w,h)
+ return true
+}
+// 统一 relayout 入口:restore/show/present/模式切换都走这里,与 resize
+// 路径做同一件事(重申 bounds+可见性+zoom),幂等。restore 事件到达时
+// 窗口尺寸可能未定型,短重试(0/60/180ms,代次守卫)等定型后补齐,
+// 不靠用户拖拽调大小才恢复内容。最小化中直接放弃,等 restore 再来。
+function relayout(entry,reason=''){
+ if(!entry||entry.win.isDestroyed())return false
+ const host=(entry.floatWin&&!entry.floatWin.isDestroyed())?entry.floatWin:entry.win
+ if(host.isMinimized())return false
+ const gen=(entry._relayoutGen=(entry._relayoutGen||0)+1)
+ const attempt=()=>{
+   if(entry._relayoutGen!==gen||entry.win.isDestroyed())return
+   const h=(entry.floatWin&&!entry.floatWin.isDestroyed())?entry.floatWin:entry.win
+   if(h.isMinimized())return
+   const [w,hh]=h.getContentSize()
+   const d=winPolicy.decideRelayout({mode:entry.mode,width:w,height:hh})
+   if(!d.apply)return
+   fitBrowser(entry)
+   applyEntryZoom(entry) // bounds 定型后按当前模式重申 zoom 单一事实源
+   raiseAiViews(entry);pushAiViews(entry)
+ }
+ attempt()
+ for(const ms of [0,60,180])setTimeout(attempt,ms)
+ return true
 }
 function navigateTab(tab,u,focus=true){
  const entry=tab.entry,wc=tab.view.webContents
@@ -693,7 +744,8 @@ function navigateTab(tab,u,focus=true){
  tab.hasPage=true;tab.error=false;tab.target=u
  if(tab.id===entry.activeTabId){fitBrowser(entry);sendActive(entry)}
  wc.loadURL(u).catch(()=>{})
- if(focus&&!aiLocked(entry)&&tab.id===entry.activeTabId&&!entry.win.isDestroyed())wc.focus()
+ const host=hostWin(entry)
+ if(focus&&!aiLocked(entry)&&tab.id===entry.activeTabId&&host&&!host.isDestroyed()&&!host.isMinimized()&&host.isVisible()&&host.isFocused())wc.focus()
  return true
 }
 function activateTab(entry,tabId,focus=true){
@@ -701,13 +753,15 @@ function activateTab(entry,tabId,focus=true){
  if(!tab)return false
  if(panel&&panel.owner===entry&&panel.memberId!==tab.member.id)hidePanel()
  entry.activeTabId=tabId
+ applyEntryZoom(entry) // 切标签按当前模式重申 zoom(防 origin 记忆串扰),不跳布局
  fitBrowser(entry);sendTabs(entry);sendActive(entry)
- if(focus&&!entry.win.isDestroyed()){
+ const host=hostWin(entry)
+ if(focus&&host&&!host.isDestroyed()&&!host.isMinimized()&&host.isVisible()&&host.isFocused()){
    if(aiLocked(entry)){
      // 用户手动切标签:焦点留外壳层键盘不进网页;层级由用户点击自然决定,不主动置顶
-     if(entry.win.isFocused())entry.win.webContents.focus()
+     if(entry.mode!=='float')entry.win.webContents.focus()
    }else if(tab.hasPage&&!tab.error)tab.view.webContents.focus()
-   else entry.win.webContents.focus()
+   else if(entry.mode!=='float')entry.win.webContents.focus()
  }
  return true
 }
@@ -715,30 +769,37 @@ function closeTab(entry,tabId){
  const i=entry.tabs.findIndex(t=>t.id===tabId)
  if(i<0)return false
  const [tab]=entry.tabs.splice(i,1)
- const url=tab.hasPage?tab.view.webContents.getURL():''
+ const url=tab&&tab.hasPage?tab.view.webContents.getURL():''
  if(/^https?:\/\//i.test(url)){
    closedTabs.push({memberId:tab.member.id,url,title:tab.title})
    if(closedTabs.length>20)closedTabs.shift()
  }
  try{entry.win.contentView.removeChildView(tab.view)}catch{}
  try{entry.floatWin?.contentView.removeChildView(tab.view)}catch{}
+ // 不在关闭的标签上写 zoom:那会改掉同 origin 其余标签共享的 origin
+ // zoom 记忆,把仍在悬浮的标签缩放打乱。关后对剩余标签按模式重申。
  try{if(!tab.view.webContents.isDestroyed())tab.view.webContents.close()}catch{}
+ applyEntryZoom(entry)
  if(!entry.tabs.length){if(!entry.win.isDestroyed())entry.win.close();return true}
  if(entry.activeTabId===tabId){
    const next=entry.tabs[Math.max(0,i-1)]
    entry.activeTabId=next.id
-   activateTab(entry,next.id)
+   activateTab(entry,next.id,hostWin(entry)?.isFocused?.())
  }else{fitBrowser(entry);sendTabs(entry)}
  return true
 }
 function detachTab(entry,tabId){
  if(entry.tabs.length<2)return false
- if(entry.mode==='float')setWindowMode(entry,'front',{})
+ // 悬浮中分离:原 entry 保持悬浮,不把隐藏外壳拉到桌面
  const i=entry.tabs.findIndex(t=>t.id===tabId)
  if(i<0)return false
  const [tab]=entry.tabs.splice(i,1)
  try{entry.win.contentView.removeChildView(tab.view)}catch{}
+ try{entry.floatWin?.contentView.removeChildView(tab.view)}catch{}
  const target=createBrowserWindow({owner:entry.owner,aiMemberId:entry.aiMemberId})
+ tab.muteState=winPolicy.inheritMuteState(tab.muteState) // 分离窗口继承该标签当前静音决定,不重置默认
+ // 分离到新前台窗口:frontZoom 保留为该标签前台偏好,稍后 fitBrowser 后
+ // 由 applyEntryZoom(target) 按前台模式重申(未进悬浮且无记忆时回 100%)
  tab.entry=target
  target.tabs.push(tab)
  target.win.contentView.addChildView(tab.view)
@@ -747,9 +808,9 @@ function detachTab(entry,tabId){
  }
  fitBrowser(entry);sendTabs(entry);sendActive(entry)
  target.activeTabId=tab.id
- fitBrowser(target);sendTabs(target);sendActive(target)
- if(aiLocked(entry)||aiLocked(target))target.win.showInactive()
- else{target.win.show();target.win.focus();if(tab.hasPage)tab.view.webContents.focus()}
+ fitBrowser(target);applyEntryZoom(target);sendTabs(target);sendActive(target);applyMute(target)
+ presentWindow(target,{who:'user'})
+ if(tab.hasPage&&!aiLocked(target))tab.view.webContents.focus()
  return true
 }
 async function loadFavicon(tab,urls){
@@ -809,7 +870,7 @@ function browserKeys(getTab){
     const t=n===9?entry.tabs.at(-1):entry.tabs[n-1]
     if(t)activateTab(entry,t.id)
   })
-  else if(k.control&&Object.hasOwn(zoomKeys,code))done(()=>{sendTo(entry,{zoom:zoom(wc,zoomKeys[code])})})
+  else if(k.control&&Object.hasOwn(zoomKeys,code))done(()=>{sendTo(entry,{zoom:zoom(wc,zoomKeys[code],entry)})})
   else if(k.control&&code==='KeyJ')done(()=>showPanel(entry,'downloads'))
   else if(k.control&&code==='KeyH')done(()=>showPanel(entry,'history'))
   else if(k.control&&k.shift&&code==='KeyO')done(()=>showPanel(entry,'favorites'))
@@ -823,7 +884,8 @@ function browserKeys(getTab){
 }
 function createTab(entry,m,url,opts={}){
  const view=new WebContentsView({webPreferences:{...prefs(m.partition),preload:path.join(__dirname,'observe.cjs')}})
- const tab={id:randomUUID(),entry,member:m,view,hasPage:!!url,error:false,target:url||'',title:'新建网页',favicon:'',loading:false}
+ const tab={id:randomUUID(),entry,member:m,view,hasPage:!!url,error:false,target:url||'',title:'新建网页',favicon:'',loading:false,
+  muteState:winPolicy.initialMuteState({origin:opts.origin||'user',mode:entry.mode})}
  entry.tabs.push(tab)
  ;(entry.floatWin&&!entry.floatWin.isDestroyed()?entry.floatWin:entry.win).contentView.addChildView(view)
  raiseAiViews(entry)
@@ -831,12 +893,13 @@ function createTab(entry,m,url,opts={}){
  wc.setWindowOpenHandler(({url:u,disposition})=>{
    if(/^(blob:|data:)/i.test(u||'')){try{wc.downloadURL(u)}catch{};return {action:'deny'}}
    if(/^https?:\/\//i.test(u||'')){
+     if(tab.entry.owner==='ai'&&tab.entry.tabs.length>=30)return {action:'deny'} // AI 标签上限,弹窗不堆积
      // 页面脚本弹窗/后台标签不抢焦点,避免乱跳;用户点 target=_blank 才激活
      const now=Date.now()
      if(tab._lastPopupUrl===u&&now-(tab._lastPopupAt||0)<2000)return {action:'deny'}
      tab._lastPopupUrl=u;tab._lastPopupAt=now
      // 会话锁定期间弹窗强制后台:不激活、不聚焦(foreground-tab 也不例外),免得抢用户焦点/切走 AI 标签
-     createTab(tab.entry,tab.member,u,{activate:disposition==='foreground-tab'&&!aiLocked(tab.entry),focus:!aiLocked(tab.entry)})
+     createTab(tab.entry,tab.member,u,{origin:'popup',activate:disposition==='foreground-tab'&&!aiLocked(tab.entry),focus:!aiLocked(tab.entry)})
    }
    return {action:'deny'}
  })
@@ -857,6 +920,7 @@ function createTab(entry,m,url,opts={}){
    if(tab.id===tab.entry.activeTabId)sendActive(tab.entry)
  })
  const navigated=(_e,u)=>{
+   applyTabZoom(tab.entry,tab) // Chromium 按 origin 记忆 zoom,导航提交后按当前模式重申(悬浮/前台都)
    if(/^https?:\/\//i.test(u))browserStore.record(tab.member.id,u,tab.title!=='新建网页'?tab.title:'')
    sendTabs(tab.entry)
    if(tab.id===tab.entry.activeTabId)sendActive(tab.entry)
@@ -864,6 +928,7 @@ function createTab(entry,m,url,opts={}){
  }
  wc.on('did-navigate',navigated)
  wc.on('did-navigate-in-page',navigated)
+ wc.on('did-finish-load',()=>applyTabZoom(tab.entry,tab)) // 加载完成再重申:模式切换与导航竞态的尾巴在此收口
  wc.on('page-title-updated',(_e,title)=>{
    tab.title=title||'网页'
    browserStore.retitle(tab.member.id,wc.getURL(),tab.title)
@@ -876,7 +941,10 @@ function createTab(entry,m,url,opts={}){
  wc.on('found-in-page',(_e,r)=>{if(tab.id===tab.entry.activeTabId)sendTo(tab.entry,{findResult:{active:r.activeMatchOrdinal,matches:r.matches}})})
  attachContextMenu(wc,m)
  wc.on('before-input-event',(e,input)=>{const en=tab.entry;if(en.session&&!en.paused&&en.operating===0&&!(input.control&&input.code==='KeyT')){e.preventDefault();return}browserKeys(()=>tab)(e,input)})
- const wantFocus=opts.focus!==false&&!aiLocked(entry)
+ applyTabMute(tab) // 创建那一刻定静音:Agent/弹窗新标签导航前默认静音,之后归用户决定
+ tab.frontZoom=winPolicy.initialFrontZoom(entry.mode) // 悬浮新建前台偏好=100%,不把当前小缩放存为前台记忆
+ applyTabZoom(entry,tab) // 导航前按当前模式定 zoom,防 origin 记忆带入错误缩放
+ const wantFocus=opts.focus!==false&&!aiLocked(entry)&&!!hostWin(entry)?.isFocused?.()
  if(url)navigateTab(tab,url,wantFocus)
  else wc.loadURL('about:blank').catch(()=>{})
  if(opts.activate===false){fitBrowser(entry);sendTabs(entry,true)}
@@ -888,13 +956,49 @@ function createTab(entry,m,url,opts={}){
 // 悬浮=独立无边框小窗只放网页(标题栏/地址栏都在主窗口里,主窗口隐藏);
 // 最小化走系统按钮缩到任务栏;特效只一圈:前台在外壳层,悬浮在悬浮窗覆盖层,页面内不注入。
 const SESSION_IDLE_MS=45000
-function effectiveMuted(entry){
- if(entry.userMuted!=null)return entry.userMuted
- return entry.mode!=='front'||(entry.session&&!entry.paused)
+// 静音是标签级状态(见 window-policy):Agent/弹窗新建标签默认静音,创建后
+// 完全由用户菜单开关决定;Agent 操作/会话/模式切换/复用绝不写静音状态。
+const tabMuted=tab=>!!tab?.muteState?.muted
+function applyTabMute(tab){
+ try{if(tab?.view?.webContents&&!tab.view.webContents.isDestroyed())tab.view.webContents.setAudioMuted(tabMuted(tab))}catch{}
 }
-function applyMute(entry){
- const muted=effectiveMuted(entry)
- for(const t of entry?.tabs||[])try{if(t.view?.webContents&&!t.view.webContents.isDestroyed())t.view.webContents.setAudioMuted(muted)}catch{}
+function applyMute(entry){for(const t of entry?.tabs||[])applyTabMute(t)} // 只把各标签既有状态落到 webContents,不改状态
+// 悬浮缩放:页面按基准宽 1024 排版,zoom=网页内容宽/1024 等比缩小显示。
+// 进悬浮保存每标签前台 zoom,切回前台/分离逐标签恢复;悬浮内 Ctrl+/−/0
+// 已在 zoom() 禁用,悬浮 zoom 绝不写进前台记忆。悬浮无接管入口,
+// 要操作页面先恢复正常窗口(顶部条「恢复窗口」)。
+function floatWebWidth(entry){
+ const fw=entry?.floatWin
+ if(fw&&!fw.isDestroyed()){const [w]=fw.getContentSize();return Math.max(0,w-(entry.session?8:0))}
+ const b=entry?.floatBounds
+ return b&&b.width?Math.max(0,b.width-(entry.session?8:0)):winPolicy.FLOAT_DEFAULT_WIDTH
+}
+function applyTabZoom(entry,tab){
+ // zoom 单一事实源:目标只由当前模式+frontZoom 决定,任何路径幂等重申。
+ if(!entry||!tab||tab.view.webContents.isDestroyed())return
+ const wc=tab.view.webContents
+ const st=winPolicy.zoomTarget({frontZoom:tab.frontZoom},entry.mode,floatWebWidth(entry),wc.getZoomFactor())
+ tab.frontZoom=st.frontZoom
+ if(Math.abs(wc.getZoomFactor()-st.zoom)>0.001)try{wc.setZoomFactor(st.zoom)}catch{}
+}
+function applyEntryZoom(entry){
+ if(!entry)return
+ for(const t of entry.tabs)applyTabZoom(entry,t)
+}
+function applyFloatZoom(entry){
+ if(!entry||entry.mode!=='float')return
+ applyEntryZoom(entry)
+}
+function scheduleFloatZoom(entry){
+ // 拖拽缩放/会话内缩变化时节流跟随:停稳 120ms 后再重算,拖拽中不连续重排
+ if(!entry||entry.mode!=='float')return
+ clearTimeout(entry._floatZoomTimer)
+ entry._floatZoomTimer=setTimeout(()=>{entry._floatZoomTimer=null;if(entry.mode==='float')applyFloatZoom(entry)},120) // 切回前台后尾巴不写悬浮 zoom
+}
+function restoreFrontZoom(entry){
+ // 切回前台逐标签恢复 frontZoom 并保留该偏好(不清掉,防下次进悬浮
+ // 把被 origin 记忆污染的当前 zoom 重新存为前台记忆导致漂移)。
+ if(entry&&entry.mode==='front')applyEntryZoom(entry)
 }
 // AI 悬浮层分离三件,互不占布局:
 //  lockView   透明锁定层,只盖网页区域,挡用户鼠标(AI 合成事件直达页面不受影响)
@@ -927,12 +1031,22 @@ const floatTopHtml=aiViewBase+
  'background:#fff;color:#0568dd;font-size:13.5px;font-weight:600;cursor:pointer;'+
  'display:flex;align-items:center;gap:7px;box-shadow:0 6px 20px rgba(5,104,221,.22);'+
  'opacity:0;pointer-events:none;transition:opacity .16s ease-out,transform .16s ease-out}'+
- 'body:hover #maxBtn{opacity:1;pointer-events:auto;transform:translateX(-50%) translateY(0)}'+
+ 'body:hover #maxBtn,body:hover .sideBtn{opacity:1;pointer-events:auto}'+
+ 'body:hover #maxBtn{transform:translateX(-50%) translateY(0)}'+
+ '.sideBtn{position:fixed;top:8px;height:34px;padding:0 13px;border:1.5px solid #0568dd;border-radius:99px;'+
+ '-webkit-app-region:no-drag;background:#fff;color:#0568dd;font-size:13px;font-weight:600;cursor:pointer;'+
+ 'box-shadow:0 6px 20px rgba(5,104,221,.22);opacity:0;pointer-events:none;transition:opacity .16s ease-out}'+
+ '#muteBtn{right:60px;padding:0 10px}#minBtn{right:10px;width:44px;padding:0}'+
  '</style><div id=drag></div>'+
  '<button id=maxBtn title="恢复窗口" aria-label="恢复窗口">'+
  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6.5A2.5 2.5 0 0 0 13.5 4H6.5A2.5 2.5 0 0 0 4 6.5v7A2.5 2.5 0 0 0 6.5 16H8"/></svg>'+
  '<span>恢复窗口</span></button>'+
- '<script>document.getElementById("maxBtn").onclick=()=>browser.overlay({op:"floatRestore"});</'+'script>'
+ '<button id=muteBtn class=sideBtn title="静音/开启当前标签声音">静音</button>'+
+ '<button id=minBtn class=sideBtn title="最小化" aria-label="最小化">—</button>'+
+ '<script>document.getElementById("maxBtn").onclick=()=>browser.overlay({op:"floatRestore"});'+
+ 'document.getElementById("minBtn").onclick=()=>browser.overlay({op:"floatMinimize"});'+
+ 'document.getElementById("muteBtn").onclick=()=>browser.overlay({op:"toggleMute"});'+
+ 'window.__setAi=s=>{document.getElementById("muteBtn").textContent=s.muted?"开启声音":"静音"};</'+'script>'
 const floatRingHtml=aiViewBase+
  '#ring{position:fixed;inset:0;border-radius:12px;padding:3px;pointer-events:none;display:none;'+
  'background:linear-gradient(120deg,#0568dd,#7ab5f5,#9b5de5,#0568dd);background-size:300% 300%;'+
@@ -976,7 +1090,7 @@ function fitAiViews(entry,webBounds,w,h){
  entry.lockView.setVisible(locked)
  if(locked)entry.lockView.setBounds(webBounds)
  const capW=Math.min(460,Math.max(280,w-24)),capH=72
- entry.capsuleView.setVisible(!!entry.session)
+ entry.capsuleView.setVisible(!!entry.session&&entry.mode!=='float') // 悬浮无接管入口,恢复窗口才能接管
  if(entry.session)entry.capsuleView.setBounds({x:Math.round((w-capW)/2),y:Math.max(0,h-capH-4),width:capW,height:capH})
  const floating=entry.mode==='float'
  entry.floatTopView.setVisible(floating)
@@ -986,9 +1100,9 @@ function fitAiViews(entry,webBounds,w,h){
 function pushAiViews(entry){
  try{
   if(!entry||entry.win?.isDestroyed?.())return
-  const st={mode:entry.mode,session:!!entry.session,paused:!!entry.paused}
-  const cv=entry.capsuleView
-  if(cv?.webContents&&!cv.webContents.isDestroyed())
+  const st={mode:entry.mode,session:!!entry.session,paused:!!entry.paused,muted:tabMuted(activeTabOf(entry))}
+  for(const cv of [entry.capsuleView,entry.floatTopView])
+   if(cv?.webContents&&!cv.webContents.isDestroyed())
     cv.webContents.executeJavaScript('window.__setAi&&window.__setAi('+JSON.stringify(st)+')').catch(()=>{})
   const fw=entry.floatWin
   if(fw&&!fw.isDestroyed?.()&&fw.webContents&&!fw.webContents.isDestroyed())
@@ -999,26 +1113,59 @@ function pushAiViews(entry){
 // AI 操作/接管/交还/会话起止都不主动 show/focus/moveTop,不自己跳顶层。
 // 锁定只挡网页内容区(锁定层+键盘拦截),标签栏与窗口按钮可点。
 function applyFocusIsolation(entry){
- for(const w of [entry.win,entry.floatWin]){
-   if(!w||w.isDestroyed())continue
-   try{w.setFocusable(!entry._focusGuard)}catch{}
- }
- // 锁定且窗口正被用户看着时键盘焦点收回外壳层,打字不进 AI 网页;未聚焦时不做任何激活
+ // 不再切换 setFocusable:不可聚焦窗口会从任务栏/Alt+Tab 消失,与最小化状态打架,
+ // 正是"最小化后图标不见"的根因之一。窗口始终可聚焦;锁定只挡网页内容区,
+ // Agent 输入走 CDP 不激活宿主窗口。
  if(aiLocked(entry)&&entry.mode==='front'&&entry.win&&!entry.win.isDestroyed()&&entry.win.isFocused())
    try{entry.win.webContents?.focus()}catch{}
+}
+const hostWin=entry=>(entry?.floatWin&&!entry.floatWin.isDestroyed())?entry.floatWin:entry?.win
+// 统一呈现入口:所有 show/restore/focus/moveTop 都经这里按策略决策。
+function presentWindow(entry,intent={}){
+ const host=hostWin(entry)
+ if(!host||host.isDestroyed())return {action:'none',reason:'destroyed'}
+ const decision=winPolicy.decidePresent(
+   {minimized:host.isMinimized()||!!entry.userMinimized,visible:host.isVisible()},
+   {who:intent.who||'agent',present:intent.present||'background',isNew:!!intent.isNew})
+ if(decision.action==='none')return decision
+ try{host.setSkipTaskbar(false)}catch{}
+ if(decision.action==='inactive'){host.showInactive();relayout(entry,'present-inactive');return decision}
+ // foreground:restore -> show -> moveTop -> focus 的正确顺序处理 Windows 前台锁定;
+ // 短暂 alwaysOnTop 提升后恢复原层级,不常驻置顶压住其他应用。
+ const wasTop=host.isAlwaysOnTop()&&!entry._briefTop
+ entry._presenting=true
+ if(decision.restore&&host.isMinimized())host.restore() // restore 事件里 pendingMode 因 _presenting 延后
+ entry.userMinimized=false
+ host.show()
+ try{host.moveTop()}catch{}
+ if(decision.briefTop&&!wasTop){try{host.setAlwaysOnTop(true)}catch{}
+   entry._briefTop=true
+   clearTimeout(entry._presentTimer)
+   // 无条件恢复层级:用户在 350ms 内最小化也不能让窗口恢复后常驻置顶压人
+   entry._presentTimer=setTimeout(()=>{entry._briefTop=false
+     try{if(!host.isDestroyed())host.setAlwaysOnTop(false)}catch{}},350)}
+ host.focus()
+ entry._presenting=false
+ relayout(entry,'present') // restore/show 后重申 bounds+可见性+zoom,与 resize 同路
+ if(entry.pendingMode){ // 呈现完成后再应用延后模式,新 host 再按原意图呈现,避免双窗同现/焦点落旧 host
+   applyPendingMode(entry)
+   if(intent.who!=='user'&&intent.present==='foreground')
+     return presentWindow(entry,{who:'agent',present:'foreground',isNew:false})
+   if(intent.who==='user')return presentWindow(entry,{who:'user'})}
+ return decision
 }
 function aiUi(entry){
  try{
   if(!entry||entry.win?.isDestroyed?.())return
-  applyFocusIsolation(entry);applyMute(entry)
-  sendTo(entry,{operating:!!entry.session,paused:entry.paused,windowMode:entry.mode,owner:entry.owner,
+  applyFocusIsolation(entry)
+  sendTo(entry,{operating:!!entry.session,paused:entry.paused,windowMode:entry.mode,owner:entry.owner,muted:tabMuted(activeTabOf(entry)),
     locked:aiLocked(entry),maximized:!entry.win.isDestroyed()&&entry.win.isMaximized()})
   pushAiViews(entry);fitBrowser(entry)
  }catch(e){logCrash('aiUi',e)}
 }
 function startSession(entry){
  clearTimeout(entry.sessionTimer);entry.sessionTimer=null
- if(!entry.session){entry.session=true;entry.userMuted=null}
+ if(!entry.session)entry.session=true
  aiUi(entry)
 }
 function scheduleSessionEnd(entry){
@@ -1048,25 +1195,30 @@ function setWindowMode(entry,mode,opts={}){
  if(mode==='button')mode='float' // 旧折叠按钮模式并入纯网页悬浮
  if(!['front','float'].includes(mode))return false
  const bw=entry.win,manual=!!opts.manual
- if(mode===entry.mode&&mode==='front'){
-   if(manual){if(bw.isMinimized())bw.restore();bw.show();bw.focus()}
-   else if(manual&&!bw.isMinimized()&&!bw.isVisible())bw.showInactive()
+ const host=hostWin(entry)
+ const hostMinimized=!!(entry.userMinimized||(host&&!host.isDestroyed()&&host.isMinimized()))
+ // 用户最小化期间 Agent 改模式:延后到用户从任务栏恢复,不拉起/不吞掉最小化状态
+ const decision=winPolicy.decideModeChange({minimized:hostMinimized,operating:entry.operating||0},{manual})
+ if(decision.defer){entry.pendingMode=mode;return {ok:true,deferred:true,mode}}
+ entry.pendingMode=null
+ if(mode===entry.mode){
+   if(manual)presentWindow(entry,{who:'user'})
    return true
  }
  if(mode==='float'){
    if(entry.floatWin&&!entry.floatWin.isDestroyed())return true
    const wasMinimized=bw.isMinimized()
    if(!wasMinimized)entry.savedBounds=bw.getNormalBounds()
-   const area=screen.getDisplayMatching(bw.getBounds()).workArea
-   const fb=entry.floatBounds||{width:520,height:380}
-   const fw=Math.max(360,Math.min(fb.width,area.width)),fh=Math.max(280,Math.min(fb.height,area.height))
-   const fx=Number.isFinite(fb.x)?Math.max(area.x,Math.min(fb.x,area.x+area.width-fw)):area.x+area.width-fw-24
-   const fy=Number.isFinite(fb.y)?Math.max(area.y,Math.min(fb.y,area.y+area.height-fh)):area.y+area.height-fh-24
-   const fw2=new BrowserWindow({x:fx,y:fy,width:fw,height:fh,show:false,frame:false,transparent:true,
-     alwaysOnTop:true,skipTaskbar:false,resizable:true,minWidth:360,minHeight:280,
-     title:'AI 悬浮窗',icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
+   const area=screen.getDisplayMatching(entry.floatBounds&&Number.isFinite(entry.floatBounds.x)?entry.floatBounds:bw.getBounds()).workArea
+   // 窗口外框固定 16:9:旧记忆(520x380 等)保留宽度、高度按 16:9 重算迁移
+   const fb=winPolicy.normalizeFloatBounds(entry.floatBounds||{width:winPolicy.FLOAT_DEFAULT_WIDTH},area)
+   entry.floatBounds=fb
+   const fw2=new BrowserWindow({x:fb.x,y:fb.y,width:fb.width,height:fb.height,...winPolicy.floatWindowOptions(),
+     minWidth:winPolicy.FLOAT_MIN_WIDTH,minHeight:winPolicy.FLOAT_MIN_HEIGHT,
+     title:'AI 悬浮窗 · '+memberLabel(activeTabOf(entry)?.member||{alias:''}),icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
      webPreferences:{...safe,partition:'local-shell'}})
    fw2.removeMenu()
+   try{fw2.setAspectRatio(winPolicy.FLOAT_ASPECT)}catch{} // 拖拽宽高始终等比,不单独调宽/高
    // 悬浮窗底图层只画边框环一圈,网页内缩露出;胶囊/锁定/顶部条是独立视图叠在网页上
    fw2.webContents.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(floatRingHtml)).catch(()=>{})
    fw2.webContents.on('did-finish-load',()=>pushAiViews(entry))
@@ -1076,17 +1228,56 @@ function setWindowMode(entry,mode,opts={}){
      try{fw2.contentView.addChildView(t.view)}catch{}
    }
    ensureAiViews(entry);raiseAiViews(entry)
-   fw2.on('resize',()=>{entry.floatBounds=fw2.getNormalBounds();fitBrowser(entry)})
-   fw2.on('move',()=>{entry.floatBounds=fw2.getNormalBounds()})
+   applyFloatZoom(entry) // 显示前应用:保存前台 zoom,页面按 1024 宽排版缩小
+   fw2.on('resize',()=>{
+     if(fw2.isMinimized())return // 最小化假尺寸不写 bounds/记忆
+     fitBrowser(entry) // 内含节流 zoom 跟随
+     // 程序化兜底:setAspectRatio 在个别平台/边角拖拽下可能偏离,停稳后归一化
+     clearTimeout(entry._floatRatioTimer)
+     entry._floatRatioTimer=setTimeout(()=>{
+       if(fw2.isDestroyed()||entry.mode!=='float'||fw2.isMinimized())return
+       const area2=screen.getDisplayMatching(fw2.getBounds()).workArea
+       const nb=winPolicy.normalizeFloatBounds(fw2.getNormalBounds(),area2)
+       const cur=fw2.getNormalBounds()
+       if(Math.abs(nb.width-cur.width)>1||Math.abs(nb.height-cur.height)>1)fw2.setBounds(nb)
+       entry.floatBounds=nb;applyFloatZoom(entry)
+     },160)
+   })
+   fw2.on('move',()=>{if(fw2.isMinimized())return // 最小化位置(-32000)不污染悬浮位置记忆
+     entry.floatBounds=winPolicy.normalizeFloatBounds(fw2.getNormalBounds(),
+     screen.getDisplayMatching(fw2.getBounds()).workArea)})
+   fw2.on('minimize',()=>{entry.userMinimized=true;try{fw2.setSkipTaskbar(false)}catch{}}) // 悬浮窗本就置顶,不动层级
+   fw2.on('restore',()=>{entry.userMinimized=false
+     // 任务栏/Alt+Tab 恢复:先应用延后模式(可能切回前台),再对当前模式
+     // 统一 relayout 重申 bounds+可见性+zoom。旧路径只重申 aspect/zoom
+     // 不重申视图 bounds/可见性,尺寸未定型时视图停在 0/隐藏,只剩透明框,
+     // 拖拽 resize 才恢复——relayout 与 resize 同路且带定型短重试。
+     try{fw2.setAspectRatio(winPolicy.FLOAT_ASPECT)}catch{}
+     applyPendingMode(entry,{manual:!entry._presenting})
+     if(entry.mode==='float'&&!fw2.isDestroyed()){
+       const cur=fw2.getNormalBounds()
+       if(cur.width>=winPolicy.FLOAT_MIN_WIDTH&&cur.height>=winPolicy.FLOAT_MIN_HEIGHT){
+         const nb=winPolicy.normalizeFloatBounds(cur,
+           screen.getDisplayMatching(fw2.getBounds()).workArea)
+         if(Math.abs(nb.width-cur.width)>1||Math.abs(nb.height-cur.height)>1)fw2.setBounds(nb)
+         entry.floatBounds=nb}}
+     relayout(entry,'float-restore')})
+   fw2.on('show',()=>{if(!fw2.isMinimized()){entry.userMinimized=false;relayout(entry,'float-show')}})
    fw2.on('close',e=>{if(!entry._closingFloat){e.preventDefault();setWindowMode(entry,'front',{manual:true})}})
-   // 主窗口隐藏(最小化状态保持最小化,不拉回);锁定期间悬浮窗同样不可聚焦,不抢用户焦点
-   if(!wasMinimized)bw.hide()
-   if(manual){fw2.show();fw2.focus()}else fw2.showInactive()
+   // 主窗口隐藏由悬浮窗接管任务栏图标(同 AppUserModelID 分组,图标不消失);
+   // Agent 切换且最小化已在上层延后;手动切换时 hide 外壳避免双图标。
+   if(!wasMinimized||manual)bw.hide()
+   if(wasMinimized&&manual)entry.userMinimized=false
+   if(manual)presentWindow(entry,{who:'user'})
+   else if(!wasMinimized){fw2.showInactive();relayout(entry,'enter-float')}
  }else{
    const fw2=entry.floatWin
+   const floatMinimized=!!(fw2&&!fw2.isDestroyed()&&fw2.isMinimized())
    entry.mode='front';entry.floatWin=null
+   clearTimeout(entry._floatZoomTimer);clearTimeout(entry._floatRatioTimer)
    if(fw2&&!fw2.isDestroyed()){
-     entry.floatBounds=fw2.getNormalBounds()
+     entry.floatBounds=winPolicy.normalizeFloatBounds(fw2.getNormalBounds(),
+       screen.getDisplayMatching(fw2.getBounds()).workArea)
      for(const t of entry.tabs){
        try{fw2.contentView.removeChildView(t.view)}catch{}
        try{bw.contentView.addChildView(t.view)}catch{}
@@ -1096,11 +1287,30 @@ function setWindowMode(entry,mode,opts={}){
      entry._closingFloat=true;fw2.close();entry._closingFloat=false
    }
    bw.setAlwaysOnTop(false);bw.setSkipTaskbar(false);bw.setMinimumSize(640,480)
-   if(manual){if(bw.isMinimized())bw.restore();bw.show();bw.focus()}
+   try{bw.setAspectRatio(0)}catch{} // 前台窗口解除 16:9 锁定
+   restoreFrontZoom(entry) // 逐标签恢复进悬浮前的前台 zoom
+   if(manual)presentWindow(entry,{who:'user'})
+   else if(floatMinimized||entry.userMinimized){
+     // 用户最小化的是悬浮窗:回到前台模式后仍保持最小化,任务栏图标保留
+     if(!bw.isVisible())bw.showInactive()
+     bw.minimize();entry.userMinimized=true
+   }
    else if(!bw.isMinimized()&&!bw.isVisible())bw.showInactive()
+   if(!bw.isMinimized())relayout(entry,'exit-float') // 前台 bounds+zoom 定型重申,防导航竞态尾巴
  }
- applyMute(entry);aiUi(entry)
+ applyMute(entry) // 只把既有静音状态重新落到 webContents,不改用户决定
+ aiUi(entry);sendActive(entry) // 同步地址栏 zoom 胶囊,不显示过期悬浮缩放
  return true
+}
+function applyPendingMode(entry,opts={}){
+ if(!entry?.pendingMode||entry.win?.isDestroyed?.()||entry._presenting)return
+ // 仍不满足应用条件(最小化/操作中且非手动)时保留 pending 直接返回,
+ // 否则 presentWindow->applyPending->setWindowMode(defer)->present 会递归。
+ const host=hostWin(entry)
+ const minimized=!!(entry.userMinimized||(host&&!host.isDestroyed()&&host.isMinimized()))
+ if(entry.operating>0||(!opts.manual&&minimized))return // 操作中延后不被 restore 的 manual 绕过
+ const mode=entry.pendingMode;entry.pendingMode=null
+ setWindowMode(entry,mode,opts)
 }
 ipcMain.on('ai-takeover',(e,kind)=>{
  const found=findTabByWc(e.sender)
@@ -1110,24 +1320,28 @@ ipcMain.on('ai-takeover',(e,kind)=>{
 })
 function createBrowserWindow(opts={}){
  const saved=ui.browser||{}
- let bounds=clampBrowserBounds(saved)
+ let bounds=clampBrowserBounds(opts.owner==='ai'
+   ?{...saved,width:Math.min(saved.width||1180,1280),height:Math.min(saved.height||820,860)}:saved)
  if(browserWindows.size){
    const off=28*Math.min(browserWindows.size,6)
    bounds=clampBrowserBounds({...bounds,x:bounds.x+off,y:bounds.y+off})
  }
  // 不用原生 titleBarOverlay:它不透明盖住外壳 AI 边框右上角;窗口按钮自绘在外壳层
- const bw=new BrowserWindow({...bounds,show:false,skipTaskbar:false,focusable:opts.owner!=='ai',minWidth:640,minHeight:480,title:'新建网页',
+ const bw=new BrowserWindow({...bounds,...winPolicy.browserWindowOptions(opts.owner),minWidth:640,minHeight:480,title:'新建网页',
    titleBarStyle:'hidden',
    icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs')}})
  bw.removeMenu()
- const entry={win:bw,owner:opts.owner==='ai'?'ai':'user',aiMemberId:opts.aiMemberId||null,tabs:[],activeTabId:null,findOpen:false,chromeH:88,mode:'front',paused:false,operating:0,session:false,sessionTimer:null,floatWin:null,lockView:null,capsuleView:null,floatTopView:null,savedBounds:null,floatBounds:null,userMuted:null}
+ const entry={win:bw,owner:opts.owner==='ai'?'ai':'user',aiMemberId:opts.aiMemberId||null,tabs:[],activeTabId:null,findOpen:false,chromeH:88,mode:'front',paused:false,operating:0,session:false,sessionTimer:null,floatWin:null,lockView:null,capsuleView:null,floatTopView:null,savedBounds:null,floatBounds:null,userMinimized:false,pendingMode:null,_presentTimer:null}
  entry.send=state=>sendTo(entry,state)
  entry.fit=()=>fitBrowser(entry)
- entry.activateTab=tabId=>activateTab(entry,tabId)
+ entry.activateTab=(tabId,focus=false)=>activateTab(entry,tabId,focus)
  entry.closeTab=tabId=>closeTab(entry,tabId)
  entry.navigateTab=(tab,u,focus)=>navigateTab(tab,u,focus)
  entry.setMode=(mode,opts)=>setWindowMode(entry,mode,opts)
+ entry.isMuted=tab=>tabMuted(tab||activeTabOf(entry)) // 当前标签实际静音状态
+ entry.hostState=()=>{const h=hostWin(entry);return {minimized:!!(h&&!h.isDestroyed()&&h.isMinimized()),
+   visible:!!(h&&!h.isDestroyed()&&h.isVisible()),mode:entry.mode}}
  const shellId=bw.webContents.id
  browserWindows.set(shellId,entry)
  attachContextMenu(bw.webContents)
@@ -1142,11 +1356,14 @@ function createBrowserWindow(opts={}){
  bw.on('move',()=>saveBrowserBounds(entry))
  bw.on('maximize',()=>{saveBrowserBounds(entry);sendTo(entry,{maximized:true});fitBrowser(entry)})
  bw.on('unmaximize',()=>{fitBrowser(entry);saveBrowserBounds(entry);sendTo(entry,{maximized:false})})
- bw.on('focus',()=>{
-   // 打开/指令期间被系统激活 = 误抢,立即归还用户原窗口;空闲时用户点击/Alt+Tab 激活不干预
-   if(entry.owner==='ai'&&(entry.operating>0||entry._opening)&&lastUserWin&&!lastUserWin.isDestroyed()&&lastUserWin!==bw)
-     lastUserWin.focus()
+ bw.on('minimize',()=>{
+   entry.userMinimized=true
+   if(entry._briefTop){entry._briefTop=false;clearTimeout(entry._presentTimer)
+     try{bw.setAlwaysOnTop(false)}catch{}}
+   try{bw.setSkipTaskbar(false)}catch{} // 最小化后任务栏图标必须保留
  })
+ bw.on('restore',()=>{entry.userMinimized=false;applyPendingMode(entry,{manual:!entry._presenting});relayout(entry,'front-restore')})
+ bw.on('show',()=>{if(!bw.isMinimized()){entry.userMinimized=false;relayout(entry,'front-show')}})
  bw.on('close',()=>{saveBrowserBounds(entry);saveUi(true);if(panel&&panel.owner===entry)hidePanel();if(entry.floatWin&&!entry.floatWin.isDestroyed()){entry._closingFloat=true;entry.floatWin.close()}})
  bw.on('closed',()=>{
    clearTimeout(entry.sessionTimer);entry.sessionTimer=null;entry.session=false;entry.operating=0
@@ -1157,14 +1374,14 @@ function createBrowserWindow(opts={}){
    entry.tabs=[]
  })
  bw.loadURL(browserUrl).catch(()=>{})
- if(saved.maximized)bw.maximize()
+ if(saved.maximized&&opts.owner!=='ai')bw.maximize() // Agent 新窗不全屏覆盖用户
  warmupPanel(bw)
  return entry
 }
 function openBrowser(m,url,opts={}){
  if(closing||!m||m.hidden)return null
  const auto=!!opts.automation
- let entry=null,isNew=false
+ let entry=null,isNew=false,reused=false
  if(!opts.newWindow){
    const list=[...browserWindows.values()].filter(b=>!b.win.isDestroyed())
    // 所有权隔离:AI 只复用自己的 AI 窗口(按成员),用户只复用用户窗口;登录态同成员分区共享
@@ -1173,23 +1390,26 @@ function openBrowser(m,url,opts={}){
      :list.filter(b=>b.owner!=='ai').at(-1)||null
  }
  if(!entry){entry=createBrowserWindow(auto?{owner:'ai',aiMemberId:m.id}:{});isNew=true}
- // AI 打开期间临时不可激活,防新窗口/新标签抢主窗口聊天焦点;打开完恢复可聚焦
- const guard=auto&&!entry.win.isFocused()
- if(auto)entry._opening=true
- if(guard)try{entry.win.setFocusable(false)}catch{}
- const tab=createTab(entry,m,url&&/^https?:\/\//i.test(url)?url:undefined,{focus:!auto&&!aiLocked(entry)})
- if(opts.mode)setWindowMode(entry,opts.mode,{show:isNew})
- else if(auto||aiLocked(entry)){
-   // AI 打开不抢焦点不置顶,最小化保持;新窗口仅 showInactive 待在原层级
-   if(isNew&&!entry.win.isVisible())entry.win.showInactive()
+ const activate=opts.activate!==false
+ let tab=null
+ const reuseTab=auto&&opts.reuse?entry.tabs.find(t=>t.id!==entry.activeTabId&&t.member===m):null
+ if(reuseTab){
+   // 复用最旧的非活动标签,不堆积新标签;无非活动标签时新建,绝不导航走活动标签
+   tab=reuseTab;reused=true
+   if(url&&/^https?:\/\//i.test(url))navigateTab(tab,url,false)
+   if(activate)activateTab(entry,tab.id,false)
  }else{
-   if(entry.win.isMinimized())entry.win.restore()
-   entry.win.show();entry.win.focus()
+   // 新建标签那一刻定默认:Agent 新建默认静音,用户新建默认有声;复用已有标签不改音量
+   tab=createTab(entry,m,url&&/^https?:\/\//i.test(url)?url:undefined,
+     {origin:auto?'agent':'user',focus:!auto&&!aiLocked(entry)&&activate,activate})
  }
- applyMute(entry)
- if(guard)try{entry.win.setFocusable(true)}catch{}
- if(auto)setTimeout(()=>{entry._opening=false},4000)
- return {entry,tab}
+ if(opts.mode)setWindowMode(entry,opts.mode,{manual:!auto})
+ // 呈现策略:用户打开 -> 前台;Agent 默认后台(新窗口 showInactive、已有窗口不动、
+ // 用户最小化保持);Agent 显式 present:'foreground' 才可靠拉到前台。
+ if(!auto)presentWindow(entry,{who:'user'})
+ else if(opts.present==='foreground')presentWindow(entry,{who:'agent',present:'foreground',isNew})
+ else presentWindow(entry,{who:'agent',present:isNew?'inactive':'background',isNew})
+ return {entry,tab,isNew,reused}
 }
 function userNewTab(entry,member,url){
  // 用户手动新建:在 AI 窗口触发时开独立用户窗口,不污染 AI 标签集合
@@ -1214,13 +1434,15 @@ function toggleFavorite(entry){
 function tabMenu(entry,tabId){
  const tab=entry.tabs.find(t=>t.id===tabId)
  if(!tab)return
- const url=tab.hasPage?tab.view.webContents.getURL():''
+ const url=tab&&tab.hasPage?tab.view.webContents.getURL():'' // 主窗口面板 owner=null 无 tab
  popup(entry.win,entry.win.webContents,[
    {label:'分离为独立窗口',enabled:entry.tabs.length>1,click:()=>detachTab(entry,tabId)},
    {label:'复制链接',enabled:/^https?:\/\//i.test(url),click:()=>clipboard.writeText(url)},
    {label:'重新加载',enabled:tab.hasPage,click:()=>tab.view.webContents.reload()},
    {type:'separator'},
    {label:'新建标签页',accelerator:'CmdOrCtrl+T',click:()=>userNewTab(entry,tab.member)},
+   {label:tabMuted(tab)?'开启声音（当前标签）':'网页静音（当前标签）',
+     click:()=>{tab.muteState=winPolicy.userToggleMuteState(tab.muteState);applyTabMute(tab);sendTabs(entry,true);aiUi(entry);pushAiViews(entry)}},
    {type:'separator'},
    {label:'关闭标签页',accelerator:'CmdOrCtrl+W',click:()=>closeTab(entry,tabId)},
    {label:'关闭其他标签页',enabled:entry.tabs.length>1,click:()=>{
@@ -1237,7 +1459,7 @@ async function clearBrowsingData(entry){
  const tab=activeTabOf(entry)
  if(!tab)return
  const m=tab.member
- const {response}=await dialog.showMessageBox(entry.win,{
+ const {response}=await dialog.showMessageBox(hostWin(entry),{
    type:'question',title:'清除浏览数据',
    message:'清除「'+memberLabel(m)+'」的浏览数据？',
    detail:'只影响该身份。清除 Cookie 与站点数据会退出该身份在各网站的登录。',
@@ -1260,20 +1482,20 @@ function browserMenu(entry){
    {label:'分离当前标签为独立窗口',enabled:entry.tabs.length>1,click:()=>detachTab(entry,tab.id)},
    {label:entry.mode==='front'?'悬浮小窗':'恢复窗口',click:()=>setWindowMode(entry,entry.mode==='front'?'float':'front',{manual:true})},
    {type:'separator'},
-   {label:'放大',accelerator:'CmdOrCtrl+=',click:()=>sendTo(entry,{zoom:zoom(wc,.1)})},
-   {label:'缩小',accelerator:'CmdOrCtrl+-',click:()=>sendTo(entry,{zoom:zoom(wc,-.1)})},
-   {label:'恢复缩放',accelerator:'CmdOrCtrl+0',click:()=>sendTo(entry,{zoom:zoom(wc,0)})},
+   {label:'放大',accelerator:'CmdOrCtrl+=',click:()=>sendTo(entry,{zoom:zoom(wc,.1,entry)})},
+   {label:'缩小',accelerator:'CmdOrCtrl+-',click:()=>sendTo(entry,{zoom:zoom(wc,-.1,entry)})},
+   {label:'恢复缩放',accelerator:'CmdOrCtrl+0',click:()=>sendTo(entry,{zoom:zoom(wc,0,entry)})},
    {label:'在页面中查找',accelerator:'CmdOrCtrl+F',click:()=>{entry.win.webContents.focus();sendTo(entry,{focusFind:true})}},
    {type:'separator'},
    {label:browserStore.isFavorite(tab.member.id,url)?'取消收藏此页':'收藏此页',accelerator:'CmdOrCtrl+D',enabled:/^https?:\/\//i.test(url),click:()=>toggleFavorite(entry)},
-   {label:effectiveMuted(entry)?'开启声音':'网页静音',click:()=>{entry.userMuted=!effectiveMuted(entry);applyMute(entry)}},
+   {label:tabMuted(tab)?'开启声音（当前标签）':'网页静音（当前标签）',click:()=>{tab.muteState=winPolicy.userToggleMuteState(tab.muteState);applyTabMute(tab);sendTabs(entry,true);aiUi(entry);pushAiViews(entry)}},
    {label:'历史记录',accelerator:'CmdOrCtrl+H',click:()=>showPanel(entry,'history')},
    {label:'下载',accelerator:'CmdOrCtrl+J',click:()=>showPanel(entry,'downloads')},
    {type:'separator'},
    {label:'在系统浏览器中打开',enabled:/^https?:\/\//i.test(url),click:()=>shell.openExternal(url)},
    {label:'复制链接',enabled:/^https?:\/\//i.test(url),click:()=>clipboard.writeText(url)},
    {type:'separator'},
-   {label:'下载与保存位置',click:()=>{if(win&&!win.isDestroyed()){win.show();win.focus();notify('',{focus:'downloads'})}}},
+   {label:'下载与保存位置',click:()=>{presentMain();notify('',{focus:'downloadSettings'})}},
    {label:'清除浏览数据…',click:()=>clearBrowsingData(entry)}
  ])
 }
@@ -1284,7 +1506,7 @@ function ensurePanel(owner){
  const win2=new BrowserWindow({parent:owner&&!owner.isDestroyed()?owner:undefined,frame:false,transparent:true,show:false,
   resizable:false,skipTaskbar:true,hasShadow:false,width:404,height:560,
   webPreferences:{...safe,backgroundThrottling:false,partition:'local-panel',preload:path.join(__dirname,'panel-preload.cjs')}})
- const entry={win:win2,ready:false,owner:null,kind:'history',memberId:null,lastHideAt:0,lastKind:'',lastOwner:null}
+ const entry={win:win2,ready:false,owner:null,kind:'history',memberId:null,host:null,source:null,lastHideAt:0,lastKind:'',lastOwner:null,lastKey:''}
  panel=entry
  const wc=win2.webContents
  wc.setWindowOpenHandler(()=>({action:'deny'}))
@@ -1299,10 +1521,14 @@ function ensurePanel(owner){
  return entry
 }
 function warmupPanel(owner){try{ensurePanel(owner)}catch{}}
+function panelMember(){
+ const m=panel&&members.get(panel.memberId)
+ return m&&!m.hidden?m:null
+}
 function panelState(){
  const entry=panel.owner,tab=entry&&activeTabOf(entry)
- if(!tab)return null
- const m=tab.member
+ const m=panelMember()
+ if(!m||(entry&&(!tab||tab.member.id!==m.id)))return null
  const withFav=items=>items.map(x=>{
    let favicon=''
    try{favicon=faviconCache.get(new URL(x.url).origin)||''}catch{}
@@ -1319,35 +1545,54 @@ function panelState(){
 function pushPanel(){
  if(!panel||panel.win.isDestroyed()||!panel.ready)return
  if(!panel.win.isVisible()&&!panel._awaitPaint)return
- const tab=panel.owner&&activeTabOf(panel.owner)
- if(!tab||tab.member.id!==panel.memberId)return hidePanel()
+ if(!panelMember())return hidePanel()
+ if(panel.owner){
+   const tab=activeTabOf(panel.owner)
+   if(!tab||tab.member.id!==panel.memberId)return hidePanel()
+ }else if(!panel.host||panel.host.isDestroyed())return hidePanel()
  const state=panelState()
  if(state)panel.win.webContents.send('panel-state',state)
 }
 function hidePanel(){
  if(!panel||panel.win.isDestroyed())return
- panel.lastHideAt=Date.now();panel.lastKind=panel.kind;panel.lastOwner=panel.owner
+ panel.lastHideAt=Date.now();panel.lastKind=panel.kind;panel.lastOwner=panel.owner;panel.lastKey=panel.source+':'+panel.memberId+':'+panel.kind
  panel._awaitPaint=null;clearTimeout(panel._paintTimer)
  if(panel.win.isVisible())panel.win.hide()
 }
 function showPanel(entry,kind){
- const p=ensurePanel(entry.win)
- if(p.win.isVisible()&&p.owner===entry&&p.kind===kind)return hidePanel()
- // 点工具栏按钮时面板先因失焦收起,随后的 click 不应立刻重开(当作收起)。
- if(Date.now()-p.lastHideAt<300&&p.lastKind===kind&&p.lastOwner===entry)return
- const tab=activeTabOf(entry)
+ const tab=entry&&activeTabOf(entry)
  if(!tab)return
- p.owner=entry;p.kind=kind;p.memberId=tab.member.id
- const b=entry.win.getBounds()
+ showPanelFor({owner:entry,host:hostWin(entry),memberId:tab.member.id,kind,source:'browser',top:entry.chromeH||88})
+}
+// 主窗口(多标签 AI 会话)顶栏下载按钮与浏览器工具栏共用同一下载面板:
+// source 区分宿主,面板内容按 memberId 隔离,定位贴合触发按钮(anchor 为按钮在宿主内容区的矩形)。
+function showMainDownloadPanel(memberId,anchor){
+ const m=members.get(memberId)
+ if(!m||m.hidden||!win||win.isDestroyed())return false
+ showPanelFor({owner:null,host:win,memberId,kind:'downloads',source:'main',anchor})
+ return true
+}
+function showPanelFor({owner,host,memberId,kind,source,top,anchor}){
+ if(!host||host.isDestroyed())return
+ const p=ensurePanel(host)
+ const key=source+':'+memberId+':'+kind
+ if(p.win.isVisible()&&p.owner===owner&&p.kind===kind&&p.memberId===memberId&&p.source===source)return hidePanel()
+ if(p._awaitPaint&&p.owner===owner&&p.kind===kind&&p.memberId===memberId&&p.source===source)return hidePanel() // 待显示时再点=取消
+ // 点工具栏按钮时面板先因失焦收起,随后的 click 不应立刻重开(当作收起)。
+ if(Date.now()-p.lastHideAt<300&&p.lastKey===key&&p.lastOwner===owner)return
+ p.owner=owner;p.kind=kind;p.memberId=memberId;p.host=host;p.source=source
+ const b=host.getBounds()
  const area=screen.getDisplayMatching(b).workArea
  const width=Math.min(404,area.width-16)
  const height=Math.min(560,Math.max(320,area.height-120))
  const clamp=(v,start,end)=>Math.max(start,Math.min(v,end))
- const x=clamp(b.x+b.width-width-14,area.x+8,area.x+area.width-width-8)
- const y=clamp(b.y+(entry.chromeH||88)+8,area.y+8,area.y+area.height-height-8)
+ const ax=anchor&&Number.isFinite(anchor.right)?b.x+anchor.right-width:b.x+b.width-width-14
+ const ay=anchor&&Number.isFinite(anchor.bottom)?b.y+anchor.bottom+6:b.y+(top||88)+8
+ const x=clamp(ax,area.x+8,area.x+area.width-width-8)
+ const y=clamp(ay,area.y+8,area.y+area.height-height-8)
  const wasVisible=p.win.isVisible()
  try{
-   if(p.win.getParentWindow()!==entry.win)p.win.setParentWindow(entry.win)
+   if(p.win.getParentWindow()!==host)p.win.setParentWindow(host)
    p.win.setBounds({x,y,width,height})
  }catch{}
  if(p.ready){
@@ -1367,7 +1612,8 @@ function showPanel(entry,kind){
 ipcMain.handle('browser-panel',async(e,d)=>{
  if(!panel||e.sender!==panel.win.webContents||e.senderFrame!==e.sender.mainFrame||e.senderFrame.url!==panelUrl)return false
  const entry=panel.owner,tab=entry&&activeTabOf(entry)
- if(!entry||entry.win.isDestroyed())return false
+ const host=panel.host||(entry&&hostWin(entry))
+ if(!host||host.isDestroyed()||!panelMember())return false
  if(d.op==='ready'){panel.ready=true;pushPanel();return true}
  if(d.op==='painted'){
    if(panel._awaitPaint&&d.token===panel._awaitPaint){
@@ -1376,12 +1622,12 @@ ipcMain.handle('browser-panel',async(e,d)=>{
    }
    return true
  }
- if(d.op==='close'){hidePanel();if(tab&&tab.hasPage&&!aiLocked(entry))tab.view.webContents.focus();return true}
- if(!tab)return false
- const m=tab.member
+ if(d.op==='close'){hidePanel();if(tab&&tab.hasPage&&!aiLocked(entry))tab.view.webContents.focus();else if(!entry&&!host.webContents.isDestroyed())host.webContents.focus();return true}
+ const m=panelMember()
+ if(panel.kind!=='downloads'&&!tab)return false
  switch(d.op){
   case 'open':
-   if(/^https?:\/\//i.test(d.url||'')){hidePanel();navigateTab(tab,d.url)}
+   if(tab&&/^https?:\/\//i.test(d.url||'')){hidePanel();navigateTab(tab,d.url)}
    return true
   case 'remove':
    if(panel.kind==='history')browserStore.removeHistory(m.id,String(d.url))
@@ -1389,17 +1635,17 @@ ipcMain.handle('browser-panel',async(e,d)=>{
    pushPanel();return true
   case 'clear':
    if(panel.kind==='history')browserStore.clearHistory(m.id)
-   else if(panel.kind==='downloads')await downloads.command({op:'clearDownloads',memberId:m.id},entry.win)
+   else if(panel.kind==='downloads')await downloads.command({op:'clearDownloads',memberId:m.id},host)
    pushPanel();return true
-  case 'favoriteCurrent':toggleFavorite(entry);pushPanel();return true
+  case 'favoriteCurrent':if(entry)toggleFavorite(entry);pushPanel();return true
   case 'openFolder':
-   try{await downloads.command({op:'openDownloads'},entry.win)}catch{}
+   try{await downloads.command({op:'openDownloads'},host)}catch{}
    return true
-  case 'pause':await downloads.command({op:'pauseDownload',id:d.id},entry.win).catch(()=>{});pushPanel();return true
-  case 'cancel':await downloads.command({op:'cancelDownload',id:d.id},entry.win).catch(()=>{});pushPanel();return true
-  case 'reveal':await downloads.command({op:'reveal',id:d.id},entry.win).catch(()=>{});return true
-  case 'openFile':await downloads.command({op:'openFile',id:d.id},entry.win).catch(()=>{});return true
-  case 'removeDownload':await downloads.command({op:'removeDownload',id:d.id},entry.win).catch(()=>{});pushPanel();return true
+  case 'pause':await downloads.command({op:'pauseDownload',id:d.id},host).catch(()=>{});pushPanel();return true
+  case 'cancel':await downloads.command({op:'cancelDownload',id:d.id},host).catch(()=>{});pushPanel();return true
+  case 'reveal':await downloads.command({op:'reveal',id:d.id},host).catch(()=>{});return true
+  case 'openFile':await downloads.command({op:'openFile',id:d.id},host).catch(()=>{});return true
+  case 'removeDownload':await downloads.command({op:'removeDownload',id:d.id},host).catch(()=>{});pushPanel();return true
   default:return false
  }
 })
@@ -1431,7 +1677,7 @@ ipcMain.on('site-credential-captured',async(e,d)=>{
   }catch(err){try{fs.appendFileSync(path.join(home,'automation-log.jsonl'),JSON.stringify({at:new Date().toISOString(),action:'site-load-error',error:String(err?.message||err),encryption:vault.safe.isEncryptionAvailable()})+'\n')}catch{};return}
   if(existing&&existing.login===d.login&&existing.password===d.password)return
   const host=new URL(origin).host
-  const {response}=test&&process.env.LAB_DIALOG_RESPONSE!==undefined?{response:Number(process.env.LAB_DIALOG_RESPONSE)}:await dialog.showMessageBox(found.entry.win,{
+  const {response}=test&&process.env.LAB_DIALOG_RESPONSE!==undefined?{response:Number(process.env.LAB_DIALOG_RESPONSE)}:await dialog.showMessageBox(hostWin(found.entry),{
     type:'question',title:'保存密码',
     message:(existing?'更新':'保存')+' '+host+' 的账号密码到「'+memberLabel(m)+'」？',
     detail:'账号:'+d.login+'\n仅保存在本机加密密码箱,按身份隔离。',
@@ -1446,8 +1692,11 @@ ipcMain.handle('ai-overlay',async(e,d)=>{
  for(const entry of browserWindows.values()){
    if((entry.capsuleView&&e.sender===entry.capsuleView.webContents)||(entry.floatTopView&&e.sender===entry.floatTopView.webContents)){
      if(d.op==='floatRestore')return setWindowMode(entry,'front',{manual:true})
-     if(d.op==='takeover'){setPaused(entry,true);return true}
-     if(d.op==='returnControl'){setPaused(entry,false);return true}
+     if(d.op==='floatMinimize'){const h=hostWin(entry);if(h&&!h.isDestroyed())h.minimize();return true}
+     if(d.op==='toggleMute'){const t=activeTabOf(entry);if(t){t.muteState=winPolicy.userToggleMuteState(t.muteState);applyTabMute(t);sendTabs(entry,true);aiUi(entry);pushAiViews(entry)}return true}
+     if(d.op==='takeover'||d.op==='returnControl'){
+       if(entry.mode==='float')return false // 悬浮无接管入口,恢复窗口才能接管
+       setPaused(entry,d.op==='takeover');return true}
      return false
    }
  }
@@ -1468,7 +1717,7 @@ ipcMain.handle('browser',async(e,d)=>{
    return true
   case 'go':return navigateTab(tab,resolveInput(d.text))
   case 'search':return navigateTab(tab,'https://www.baidu.com/s?wd='+encodeURIComponent(String(d.text||'').trim()))
-  case 'zoom':if(![-.1,0,.1].includes(d.delta))return false;sendTo(entry,{zoom:zoom(wc,d.delta)});return true
+  case 'zoom':if(![-.1,0,.1].includes(d.delta))return false;sendTo(entry,{zoom:zoom(wc,d.delta,entry)});return true
   case 'newTab':case 'new':userNewTab(entry,tab.member);return true
   case 'closeTab':return closeTab(entry,d.tabId||tab.id)
   case 'activateTab':return activateTab(entry,d.tabId)
@@ -1477,8 +1726,10 @@ ipcMain.handle('browser',async(e,d)=>{
   case 'panel':showPanel(entry,['history','favorites','downloads'].includes(d.kind)?d.kind:'history');return true
   case 'setMode':return setWindowMode(entry,d.mode,{manual:true})
   // 自绘窗口按钮:锁定期间也可点(最小化/最大化/关闭不受锁定影响)
-  case 'winMin':entry.win.minimize();return true
-  case 'winMax':if(entry.win.isMaximized())entry.win.unmaximize();else entry.win.maximize();return entry.win.isMaximized()
+  case 'winMin':{const host=hostWin(entry);try{host.setSkipTaskbar(false);host.setMinimizable(true)}catch{}
+   entry.userMinimized=true;host.minimize();return true}
+  case 'winMax':if(entry.mode==='float')return setWindowMode(entry,'front',{manual:true})
+   if(entry.win.isMaximized())entry.win.unmaximize();else entry.win.maximize();return entry.win.isMaximized()
   case 'winClose':entry.win.close();return true
   case 'floatExpand':return setWindowMode(entry,'float',{manual:true})
   case 'takeover':setPaused(entry,true);return true
@@ -1531,12 +1782,12 @@ function listAutomationTabs(m){
    if(entry.owner!=='ai'||entry.aiMemberId!==m.id)continue
    for(const tab of entry.tabs)if(tab.member===m&&!tab.view.webContents.isDestroyed())
      out.push({tabId:tab.id,member:m.code,label:memberLabel(m),url:tab.view.webContents.getURL(),
-       title:tab.title,active:entry.activeTabId===tab.id,owner:'ai'})
+       title:tab.title,active:entry.activeTabId===tab.id,owner:'ai',muted:tabMuted(tab)})
  }
  return out
 }
 const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#eef0fa'}:{color:'#fcfcfc',symbolColor:'#33374b'}
-app.on('second-instance',()=>{if(win&&!win.isDestroyed()){win.restore();win.focus()}})
+app.on('second-instance',()=>{if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();try{win.moveTop()}catch{}win.focus()}})
 app.whenReady().then(async()=>{
  let downloadsBase
  try{downloadsBase=app.getPath('downloads')}catch{downloadsBase=path.join(home,'Downloads');fs.mkdirSync(downloadsBase,{recursive:true})}
@@ -1544,7 +1795,7 @@ app.whenReady().then(async()=>{
  installDownloads((event,item,wc)=>{
    const host=findTabByWc(wc)
    if(closing||!host&&!sources.has(wc.id))return event.preventDefault()
-   downloads.start(event,item,host?.entry.win||win,host?.tab.member.id||null)
+   downloads.start(event,item,host?hostWin(host.entry):win,host?.tab.member.id||sources.get(wc.id)?.m.id||null)
  })
  vault=new Vault(home,safeStorage)
  db=new Accounts(home)
@@ -1555,26 +1806,20 @@ app.whenReady().then(async()=>{
    listTabs:m=>listAutomationTabs(m),
    openEntry:(m,url,opts)=>openBrowser(m,url&&/^https?:\/\//i.test(url)?url:undefined,{...(opts||{}),automation:true}),
    prepareAutomation:(entry,tab,d)=>{
-     if(d.mode||d.windowMode)setWindowMode(entry,d.mode||d.windowMode,{})
+     // 本操作请求的模式在操作开始前应用(视口先定型再 locate);若已有并发
+     // 操作进行中(operating>0),decideModeChange 延后到其结束再应用。
+     try{if(d.mode||d.windowMode)setWindowMode(entry,d.mode||d.windowMode,{})}catch(e){logCrash('prepare-mode',e)}
      entry.operating++
-     // 焦点护栏:AI 窗口未被用户聚焦时,指令期间临时不可激活,合成输入不夺主窗口聊天焦点;
-     // 指令结束立即恢复可聚焦,用户点击置顶/Alt+Tab 正常。用户正看着 AI 窗口则不设护栏。
-     if(entry.operating===1){
-       const host=entry.floatWin&&!entry.floatWin.isDestroyed()?entry.floatWin:entry.win
-       entry._focusGuard=!host.isFocused()
-       if(entry._focusGuard)for(const w of [entry.win,entry.floatWin])
-         if(w&&!w.isDestroyed())try{w.setFocusable(false)}catch{}
-     }
-     startSession(entry)
+     // 不再切换 setFocusable 做焦点护栏(会让窗口从任务栏/Alt+Tab 消失);
+     // CDP 输入不激活宿主窗口,Agent 也不主动 show/focus。
+     try{startSession(entry)}catch(e){logCrash('prepare-session',e)}
    },
+   peekPaused:m=>{for(const b of browserWindows.values())
+     if(b.owner==='ai'&&b.aiMemberId===m.id&&!b.win.isDestroyed()&&b.paused)return true;return false},
    finishAutomation:entry=>{
+     // 操作结束/报错/超时都不改音量:静音与否由用户决定,Agent 不覆盖
      entry.operating=Math.max(0,entry.operating-1)
-     if(entry.operating===0){
-       entry._focusGuard=false
-       for(const w of [entry.win,entry.floatWin])
-         if(w&&!w.isDestroyed())try{w.setFocusable(true)}catch{}
-       scheduleSessionEnd(entry)
-     }
+     if(entry.operating===0){applyPendingMode(entry);relayout(entry,'operating-end');scheduleSessionEnd(entry)} // 操作中延后的模式切换此时应用,并重申 zoom
      aiUi(entry)
    },
    startSession:entry=>startSession(entry),
@@ -1589,7 +1834,7 @@ app.whenReady().then(async()=>{
  relay.start()
  const wb=ui.window&&[ui.window.x,ui.window.y,ui.window.width,ui.window.height].every(Number.isFinite)
    ?{x:Math.round(ui.window.x),y:Math.round(ui.window.y),width:Math.max(580,Math.round(ui.window.width)),height:Math.max(530,Math.round(ui.window.height))}:{}
- win=new BrowserWindow({width:1360,height:900,...wb,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
+ win=new BrowserWindow({width:1360,height:900,...wb,skipTaskbar:false,focusable:true,minimizable:true,maximizable:true,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
     webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs')}})
  if(ui.window?.maximized)win.maximize()
  nativeTheme.on('updated',()=>{

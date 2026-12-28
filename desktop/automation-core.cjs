@@ -1,0 +1,280 @@
+'use strict'
+// 自动化接口统一契约层(纯逻辑,可单测):参数校验/坐标/匹配/占位/超时/文档。
+// 主坐标系:视口 CSS 像素(viewport-css-px),原点为当前标签视口左上角。
+// click rect、coordinateClick、screenshot clip、scroll 增量全部使用它;
+// screenshot 图片像素 = 视口 CSS 像素 * screenshotScale(state/screenshot 返回换算)。
+const COORDINATE_SYSTEM='viewport-css-px'
+const ACTIONS=['help','open','newTab','goto','tabs','activateTab','closeTab','click','coordinateClick',
+ 'fill','type','keyboard','key','scroll','state','screenshot','upload','sessionStart','begin',
+ 'sessionEnd','done','stop','setMode','windowMode','stopBeforePublish','publish']
+const isNum=v=>typeof v==='number'&&Number.isFinite(v)
+const num=v=>(typeof v==='string'&&v.trim()!==''&&Number.isFinite(+v))?+v:(isNum(v)?v:NaN)
+function invalid(action,message,expected){
+  const e=new Error(message);e.code='invalid_params';e.action=action;e.expected=expected;e.retryable=false;return e
+}
+const SCROLL_EXPECTED={
+  examples:[{action:'scroll',deltaY:600},{action:'scroll',direction:'down',amount:600},
+    {action:'scroll',direction:'down',pages:1},{action:'scroll',x:0,y:1200},
+    {action:'scroll',selector:'.feed',deltaY:800},{action:'scroll',text:'评论区',deltaY:400}],
+  fields:{deltaX:'横向增量(CSS px,可负)',deltaY:'纵向增量(CSS px,可负,正=向下)',
+    dx:'deltaX 别名',dy:'deltaY 别名',direction:'up|down|left|right',
+    amount:'配合 direction 的像素数,默认 600',pages:'配合 direction 的页数(按视口高/宽换算)',
+    x:'绝对横向位置(CSS px,页面坐标)',y:'绝对纵向位置(CSS px,页面坐标)',
+    selector:'目标滚动容器/元素 CSS 选择器',text:'目标容器可见文字(与 selector 二选一)',
+    behavior:'auto|smooth|instant(默认 auto,分帧执行)',human:'拟人节奏,默认 true',
+    note:'direction 与 deltaX/deltaY、x/y 不能混传;amount/pages 必须配合 direction 且二选一'}}
+function parseScroll(d={}){
+  const behavior=d.behavior==null?'auto':String(d.behavior)
+  if(!['auto','smooth','instant'].includes(behavior))
+    throw invalid('scroll','scroll behavior must be auto|smooth|instant',SCROLL_EXPECTED)
+  let deltaX=num(d.deltaX??d.dx),deltaY=num(d.deltaY??d.dy)
+  const hasDelta=Number.isFinite(deltaX)||Number.isFinite(deltaY)
+  let x=num(d.x),y=num(d.y)
+  const hasAbs=Number.isFinite(x)||Number.isFinite(y)
+  // 参数冲突不静默吞掉:混传直接报错并给正确格式,避免滚错方向/位置还报 ok
+  if(d.selector&&d.text)throw invalid('scroll','scroll selector and text are mutually exclusive',SCROLL_EXPECTED)
+  if(d.direction!=null&&(hasDelta||hasAbs))
+    throw invalid('scroll','scroll direction cannot be combined with deltaX/deltaY or x/y',SCROLL_EXPECTED)
+  if(d.direction==null&&(d.amount!=null||d.pages!=null))
+    throw invalid('scroll','scroll amount/pages need direction',SCROLL_EXPECTED)
+  if(d.amount!=null&&d.pages!=null)
+    throw invalid('scroll','scroll amount and pages are mutually exclusive',SCROLL_EXPECTED)
+  if(hasDelta&&hasAbs)
+    throw invalid('scroll','scroll delta and absolute x/y are mutually exclusive',SCROLL_EXPECTED)
+  if(d.direction!=null){
+    const dir=String(d.direction).toLowerCase()
+    if(!['up','down','left','right'].includes(dir))
+      throw invalid('scroll','scroll direction must be up|down|left|right',SCROLL_EXPECTED)
+    let amount=num(d.amount)
+    const pages=num(d.pages)
+    if(Number.isFinite(pages)){
+      if(pages<=0||pages>20)throw invalid('scroll','scroll pages must be in (0,20]',SCROLL_EXPECTED)
+      amount=pages*(d._viewportHeight||800)
+      if(dir==='left'||dir==='right')amount=pages*(d._viewportWidth||1200)
+    }
+    if(!Number.isFinite(amount))amount=600
+    if(amount<0)throw invalid('scroll','scroll amount must be >= 0; use direction for sign',SCROLL_EXPECTED)
+    if(dir==='down')deltaY=amount;else if(dir==='up')deltaY=-amount
+    else if(dir==='right')deltaX=amount;else deltaX=-amount
+  }
+  for(const [k,v] of [['deltaX',deltaX],['deltaY',deltaY],['x',x],['y',y]])
+    if(v!=null&&!Number.isNaN(v)&&Math.abs(v)>200000)
+      throw invalid('scroll',`scroll ${k} out of range`,SCROLL_EXPECTED)
+  if((d.deltaX!=null&&!Number.isFinite(num(d.deltaX)))||(d.deltaY!=null&&!Number.isFinite(num(d.deltaY)))||
+     (d.dx!=null&&!Number.isFinite(num(d.dx)))||(d.dy!=null&&!Number.isFinite(num(d.dy)))||
+     (d.x!=null&&!Number.isFinite(num(d.x)))||(d.y!=null&&!Number.isFinite(num(d.y)))||
+     (d.amount!=null&&!Number.isFinite(num(d.amount)))||(d.pages!=null&&!Number.isFinite(num(d.pages))))
+    throw invalid('scroll','scroll numeric parameters must be numbers',SCROLL_EXPECTED)
+  if(!hasDelta&&!hasAbs&&d.direction==null)deltaY=600 // 旧调用兼容:无参默认向下 600
+  return {mode:hasAbs&&!hasDelta&&d.direction==null?'absolute':'delta',
+    deltaX:Number.isFinite(deltaX)?deltaX:0,deltaY:Number.isFinite(deltaY)?deltaY:0,
+    x:Number.isFinite(x)?x:null,y:Number.isFinite(y)?y:null,
+    selector:d.selector?String(d.selector):null,text:d.text?String(d.text):null,
+    behavior:behavior==='instant'?'auto':behavior}
+}
+function normalizeText(s){return String(s||'').replace(/\s+/g,' ').trim().toLowerCase()}
+// fields: {text,aria,title,placeholder,value,role,tag}
+function scoreCandidate(fields,query,opts={}){
+  const q=normalizeText(query);if(!q)return -1
+  let best=-1,bestField=null
+  for(const f of ['text','aria','title','placeholder','value']){
+    const v=normalizeText(fields[f]);if(!v)continue
+    let s=-1
+    if(v===q)s=100;else if(!opts.exact&&v.startsWith(q))s=80;else if(!opts.exact&&v.includes(q))s=60
+    if(s>best){best=s;bestField=f}
+  }
+  if(best<0)return -1
+  if(!opts.exact){ // exact 只认全等,不用角色加分打破平局静默选边
+    if(opts.role&&fields.role===opts.role)best+=15
+    if(fields.tag==='BUTTON'||fields.role==='button')best+=5}
+  return {score:best,field:bestField}
+}
+// candidates 已按 score 降序;返回 {hit} 或 {error,code,candidates}
+function pickCandidate(candidates,opts={}){
+  const list=(candidates||[]).filter(c=>c&&c.score>=0)
+  if(!list.length)return {error:opts.exact?'no exact match':'element not found',code:'not_found',candidates:[]}
+  const index=opts.index!=null?Number(opts.index):(opts.nth!=null?Number(opts.nth):null)
+  if(index!=null){
+    if(!Number.isInteger(index)||index<0||index>=list.length)
+      return {error:`index ${opts.index??opts.nth} out of range (0..${list.length-1})`,code:'invalid_params',candidates:list}
+    return {hit:list[index],candidates:list}
+  }
+  const top=list[0],second=list[1]
+  if(second&&!opts.allowAmbiguous&&!opts.first){
+    const tie=opts.exact?second.score>=top.score:(top.score-second.score<=10&&second.score>=60)
+    if(tie)return {error:'ambiguous match: multiple candidates score too close; pass exact:true, index, or a more specific selector/text',
+      code:'ambiguous_match',candidates:list.slice(0,8)}
+  }
+  return {hit:top,candidates:list}
+}
+// 占位文本清理:只在真实值与占位完全相等时视为空,绝不按长度盲删首字。
+function cleanEditableValue(raw,placeholder){
+  const value=raw==null?'':String(raw),ph=placeholder==null?'':String(placeholder)
+  if(ph&&value.trim()===ph.trim())return {value:'',rawValue:value,placeholder:ph,placeholderOnly:true}
+  return {value,rawValue:value,placeholder:ph,placeholderOnly:false}
+}
+// 坐标换算:统一到视口 CSS 像素
+function toViewportPoint(d={},ctx={}){
+  const x=num(d.x),y=num(d.y)
+  if(!Number.isFinite(x)||!Number.isFinite(y))
+    throw invalid(d.action||'coordinateClick','coordinateClick needs numeric x,y in viewport CSS px',
+      {examples:[{action:'coordinateClick',x:320,y:240},
+        {action:'coordinateClick',x:640,y:480,coordinateSpace:'screenshot',screenshotScale:2},
+        {action:'coordinateClick',x:0.5,y:0.5,coordinateSpace:'normalized'}],
+       fields:{x:'横坐标',y:'纵坐标',coordinateSpace:'viewport(默认)|screenshot|page|normalized',
+         screenshotScale:'截图像素/视口CSS像素,state/screenshot 返回'}})
+  const space=String(d.coordinateSpace||d.space||'viewport')
+  let vx=x,vy=y,note=null
+  if(space==='viewport'||space==='css'||space==='viewport-css-px'){}
+  else if(space==='screenshot'||space==='image'){
+    const scale=num(d.screenshotScale??d.scale??ctx.screenshotScale)
+    if(!Number.isFinite(scale)||scale<=0)throw invalid('coordinateClick','screenshot coordinates need screenshotScale>0 (from state/screenshot)',null)
+    vx=x/scale;vy=y/scale;note=`screenshot px / ${scale} = viewport CSS px`
+  }else if(space==='page'||space==='document'){
+    vx=x-(ctx.scrollX||0);vy=y-(ctx.scrollY||0);note='page px - scroll = viewport CSS px'
+  }else if(space==='normalized'||space==='ratio'){
+    if(!ctx.viewportWidth||!ctx.viewportHeight)throw invalid('coordinateClick','normalized coordinates need viewport size from state',null)
+    vx=x*ctx.viewportWidth;vy=y*ctx.viewportHeight;note='normalized * viewport = viewport CSS px'
+  }else throw invalid('coordinateClick','unknown coordinateSpace: '+space,null)
+  return {x:Math.round(vx*100)/100,y:Math.round(vy*100)/100,coordinateSystem:COORDINATE_SYSTEM,
+    input:{x,y,coordinateSpace:space},conversion:note}
+}
+function viewportMeta(v={}){
+  const width=v.width||v.innerWidth||0,height=v.height||v.innerHeight||0
+  const dpr=v.devicePixelRatio||1,zoom=v.zoomFactor||1
+  // 默认截图 maxWidth=1600 会缩放,state 的 screenshotScale 按默认截图预估,
+  // 与 screenshot 返回的实际 scale 同义;rawScreenshotScale 为未缩放原始倍率。
+  // devicePixelRatio 本身已含 zoom 因子(悬浮缩放 zoom=0.4 时 dpr≈0.4*显示器缩放),
+  // 再乘 zoom 会重复计算、截图坐标换算错数倍;原始倍率就是 dpr。
+  const rawScale=dpr
+  const estScale=width&&width*rawScale>1600?Math.round((1600/width)*1000)/1000:rawScale
+  return {coordinateSystem:COORDINATE_SYSTEM,
+    viewport:{width,height,devicePixelRatio:dpr,zoomFactor:zoom,
+      scrollX:v.scrollX||0,scrollY:v.scrollY||0,
+      pageWidth:v.pageWidth||width,pageHeight:v.pageHeight||height},
+    screenshotScale:estScale,rawScreenshotScale:rawScale,
+    coordinateHelp:'所有坐标均为视口 CSS 像素;默认截图( maxWidth=1600)像素 = CSS 像素 * screenshotScale,自定义 clip/maxWidth 时以 screenshot 返回的 screenshotScale 为准'}
+}
+// 超时预算:操作级 < 中继级(默认60s) < 控制端;长操作可传 timeoutMs(上限55s)
+function timeoutBudget(d={},action=''){
+  // 操作级必须小于中继级:同时传 timeoutMs 与 timeoutSec 时取更严的一边,
+  // 避免中继先超时、操作还在后台继续产生副作用。
+  let ms=num(d.timeoutMs)
+  const relayCap=Number.isFinite(num(d.timeoutSec))?num(d.timeoutSec)*1000-5000:NaN
+  if(Number.isFinite(ms)&&Number.isFinite(relayCap))ms=Math.min(ms,relayCap)
+  else if(!Number.isFinite(ms)&&Number.isFinite(relayCap))ms=relayCap
+  // screenshot 专属预算更短:全屏截图偶发挂起时靠降级重试,不干等到中继 60s
+  if(!Number.isFinite(ms))ms=['open','newTab','goto'].includes(action)?50000:(action==='screenshot'?30000:45000)
+  return Math.max(1000,Math.min(55000,Math.round(ms)))
+}
+class TimeoutError extends Error{
+  constructor(action,stage,elapsedMs,timeoutMs){
+    super(`timeout after ${elapsedMs}ms at stage "${stage}" (budget ${timeoutMs}ms); retry with a larger timeoutMs or split the operation`)
+    this.code='timeout';this.layer='automation';this.action=action;this.stage=stage
+    this.elapsedMs=elapsedMs;this.timeoutMs=timeoutMs;this.retryable=true
+  }
+}
+// ---- 提交/发送按钮推断(纯逻辑,页面侧注入同一份函数,避免两处口径漂移)----
+// 抖音等评论发送键常是无文字图标按钮:靠 aria/title/type=submit/同容器位置推断,
+// 推断依据随候选返回;分数接近仍由 pickCandidate 报 ambiguous,不误触。
+const SUBMIT_WORDS=['发送','发布','发表','立即发布','确认发布','send','post','publish','submit','tweet']
+function scoreSubmitCandidate(c={}){
+  const text=normalizeText(c.text),aria=normalizeText(c.aria),title=normalizeText(c.title)
+  const hint=normalizeText(c.hint)
+  let score=0;const basis=[]
+  // 强语义只认全等/白名单组合:「发送表情」「评论区」「发布视频」「posts」
+  // 这类前缀后缀命中绝不能压过真发送键;「评论/comment」单独只是弱信号。
+  const STRONG=/^(发送|发布|发表|立即发布|确认发布|确认发送|发送评论|发布评论|发表评论|发送回复|发布回复|send|post|publish|submit|tweet)$/
+  const WEAK=/^(评论|回复|comment|reply)$/
+  const NEG=/(表情|图片|附件|上传|提到|话题|取消|关闭|返回|删除|emoji|sticker|image|attach|upload|mention|cancel|close)/
+  const hit=(v,pts,label)=>{
+    if(!v)return
+    if(STRONG.test(v)){score+=pts;basis.push(label+':'+v.slice(0,20))}
+    else if(WEAK.test(v)){score+=15;basis.push(label+'-weak:'+v.slice(0,20))}}
+  hit(text,70,'text');hit(aria,70,'aria');hit(title,60,'title')
+  if(c.type==='submit'){score+=50;basis.push('type=submit')}
+  if(c.inForm){score+=10;basis.push('in-form')}
+  if(c.iconOnly){score+=25;basis.push('icon-only-button')}
+  if(c.nearInput){score+=30;basis.push('near-input-container')}
+  if(c.rightOfInput){score+=15;basis.push('right-of-input')}
+  if(c.belowInput){score+=10;basis.push('below-input')}
+  if(/(^|[\s_-])(send|submit|publish|post|comment)([\s_-]|$)/.test(hint)){score+=20;basis.push('class/id-hint')}
+  // 负向语义(表情/图片/@等)强扣分:位置再像发送键也不许顶替
+  for(const v of [text,aria,title])if(v&&NEG.test(v)&&!STRONG.test(v)){
+    score-=90;basis.push('negative:'+v.slice(0,20));break}
+  if(c.disabled){score-=40;basis.push('disabled')}
+  return {score,basis,inferred:basis.join('+')||'none'}
+}
+// 发送确认判定:点击成功 != 发送成功。用点击前后快照信号判定,宁可 unconfirmed
+// 也不假报成功;unconfirmed 时调用方必须先 state 核对,禁止盲目重试(防重复评论)。
+function judgeSendConfirmation(before={},after={}){
+  const signals=[]
+  const bv=String(before.inputValue||''),av=String(after.inputValue||'')
+  if(bv.trim()&&!av.trim())signals.push('input-cleared')
+  else if(bv.trim()&&av.trim()&&av!==bv&&!av.includes(bv.trim()))signals.push('input-changed')
+  if(before.buttonDisabled===false&&after.buttonDisabled===true)signals.push('button-back-to-disabled')
+  if(before.buttonPresent!==false&&after.buttonPresent===false)signals.push('button-gone')
+  const bt=before.toastTexts||[],at=after.toastTexts||[]
+  const newToast=at.filter(t=>t&&!bt.includes(t))
+  if(newToast.length)signals.push('toast:'+newToast[0].slice(0,40))
+  if(Number.isFinite(before.textOccurrences)&&Number.isFinite(after.textOccurrences)
+     &&after.textOccurrences>before.textOccurrences)signals.push('comment-text-appeared')
+  return {confirmed:signals.length>0,signals,
+    inputCleared:signals.includes('input-cleared'),
+    ...(signals.length?{}:{warning:'send unconfirmed: do NOT retry blindly (duplicate comment risk); run state to verify first'})}
+}
+// 截图降级计划:全屏 capturePage 偶发挂起(视频/GPU 繁忙)时逐级缩小区域/降质重试,
+// 每级有独立短超时,总时长显著小于中继 60s;显式 clip 时按比例缩小 clip。
+function screenshotMaxBytes(d={}){
+  // 回传体积预算:线上旧中继 /device/result body 上限只有 1MB(新版 16MB,
+  // 需重启中继才生效)。默认把图片压到 700KB 内(base64 后约 933KB+元信息
+  // 仍在 1MB 内),旧中继下全屏截图也能回传,不再干等 60s device timeout。
+  // 中继已重启的环境可传 maxBytes 放宽(上限 3.5MB)。
+  const n=Number(d.maxBytes)
+  return Number.isFinite(n)&&n>0?Math.max(50000,Math.min(3500000,Math.round(n))):700000
+}
+function screenshotPlan(d={},vp={}){
+  const vw=vp.width||1200,vh=vp.height||800
+  const clip=d.clip&&typeof d.clip==='object'
+    ?{x:+d.clip.x||0,y:+d.clip.y||0,width:+d.clip.width,height:+d.clip.height}:null
+  const baseFormat=String(d.format||'png').toLowerCase()==='jpg'?'jpeg':String(d.format||'png').toLowerCase()
+  const maxWidth=Number.isFinite(+d.maxWidth)?Math.max(320,Math.min(3840,+d.maxWidth)):1600
+  const shrink=(c,fx,fy)=>c?{x:c.x,y:c.y,width:Math.max(64,Math.round(c.width*fx)),height:Math.max(64,Math.round(c.height*fy))}
+    :{x:0,y:0,width:Math.max(64,Math.round(Math.min(vw,1280)*fx)),height:Math.max(64,Math.round(Math.min(vh,800)*fy))}
+  const cap=Number.isFinite(num(d.captureTimeoutMs))
+    ?Math.max(300,Math.min(20000,num(d.captureTimeoutMs))):null
+  const t=ms=>cap?Math.min(ms,cap):ms
+  return [
+    {attempt:1,clip,format:baseFormat,maxWidth,timeoutMs:t(12000),degraded:false},
+    {attempt:2,clip:shrink(clip,1,1),format:'jpeg',maxWidth:Math.min(maxWidth,1280),timeoutMs:t(8000),degraded:true,
+     reason:'full capture timed out; retrying top-left region as jpeg'},
+    {attempt:3,clip:shrink(clip,0.62,0.62),format:'jpeg',maxWidth:800,timeoutMs:t(6000),degraded:true,
+     reason:'region capture timed out; retrying smaller region'}]
+}
+function helpDoc(){
+  return {ok:true,action:'help',coordinateSystem:COORDINATE_SYSTEM,
+    coordinateHelp:'唯一主坐标系:视口 CSS 像素。state 返回 viewport/devicePixelRatio/screenshotScale;coordinateClick 可用 coordinateSpace=screenshot|page|normalized 显式换算。',
+    muted:'Agent 新建浏览器窗口/标签(及页面弹窗新标签)时默认静音;创建之后是否静音完全由用户在菜单手动决定,Agent 的后续操作/会话起止/模式切换/复用已有标签绝不改变音量。操作返回与 state/tabs 的 muted 为当前标签实际状态。',
+    timeout:'操作级默认 45s(open/newTab/goto 50s),可传 timeoutMs(≤55s);中继默认 60s(timeoutSec),两者同传时操作预算自动压到中继之下;超时错误含 layer/stage/elapsedMs/retryable。',
+    actions:{
+      open:'{member,action:"open",url,newWindow?,activate?(默认true),present?:"background|inactive|foreground",mode?} 打开/复用 AI 窗口新标签;默认不抢焦点、不取消用户最小化,present:"foreground" 才拉到前台',
+      newTab:'同 open;新标签默认激活并返回 tabId/active;标签数达 maxTabs(默认30)报错不堆积,传 reuse:true 复用最旧非活动标签',
+      goto:'{action:"goto",url,tabId?}',tabs:'列出该成员 AI 标签',
+      activateTab:'{action:"activateTab",tabId} 只切 AI 窗口内标签,不抢窗口焦点',
+      closeTab:'{action:"closeTab",tabId?}',
+      click:'{action:"click",text|selector,exact?,preview?/dryRun?,index?,allowAmbiguous?,role?} exact 只认全等;preview 只返回命中与候选不点击;多候选接近时报 ambiguous_match。评论发送键(无文字图标按钮):{action:"click",intent:"submit",nearText?:"<输入框占位/文字>",nearSelector?,allowSend:true,confirmSend?:true} 在输入框同容器内推断提交按钮(候选带 inferred 依据,歧义仍报 ambiguous);发送/发布默认拦截,明确授权才传 allowSend:true;返回 sendConfirmation{confirmed,signals},unconfirmed 时禁止盲目重试、先 state 核对防重复评论。locate/state/click/fill/type 穿透 open shadow DOM(含嵌套);closed shadow 够不到时报错提示用 coordinateClick 兜底。点击激活型懒挂载评论框(未点击只是占位 div):click text 可命中占位区并激活挂载编辑器(返回 activatable/activated/editorMounted);intent submit 的 nearText/nearSelector 未激活时报 code=input_not_activated、不匹配报 anchor_not_found,绝不静默回退搜索框等其他输入框,先 type/click 占位区激活再重试;非法 selector 报 code=invalid_selector(含 layer/stage),不吞成 not_found',
+      coordinateClick:'{action:"coordinateClick",x,y,coordinateSpace?,screenshotScale?}',
+      fill:'{action:"fill",text|selector,value,preview?,mode?:"paste"} 清空后真实输入;preview 只返回命中不输入;返回最终 value/placeholder/typed。text 可为点击激活型占位文字(如评论框占位):自动先点击占位区激活、等编辑器挂载再输入校验(返回 activated/activation),preview 只返回将激活的占位区(willActivate)不真点不真输入;编辑器未挂载报 editor_not_mounted',
+      type:'{action:"type",text|selector,value,preview?,mode?:"paste"} 在末尾追加真实输入;占位文本不算内容,不会误删首字;preview 只返回命中不输入。占位覆盖层/兄弟/aria 已关联到编辑器 placeholder,激活后仍可按占位文字定位;tabindex=-1 的语义编辑元素不丢弃,零高但有可见占位/容器的编辑器仍算可见',
+      keyboard:'{action:"keyboard",key|keys:["Control+A"]}',
+      scroll:SCROLL_EXPECTED,
+      state:'结构化状态+纯文本兜底(degraded:true 表示降级);含 viewport 与坐标换算。inputs 含点击激活型占位区(activatable:true/activation:"click"/placeholder/rect),可直接用其 placeholder 文字 type/click 激活',
+      screenshot:'{action:"screenshot",format?:"png|jpeg",quality?,maxWidth?,clip?:{x,y,width,height},includeImage?(默认true),maxBytes?(默认700000,旧中继1MB回传上限内;中继已重启可放宽)} 直接返回 image.dataUrl(超体积预算自动转 JPEG/降质/缩放并在 convertedFrom 说明),同时保留 file/path。默认预算 30s;全屏 capture 挂起时自动降级为区域 JPEG 重试(返回 degraded/attempts/captureMs),不干等中继 60s',
+      upload:'{action:"upload",files:[白名单内路径],selector?}',
+      setMode:'{action:"setMode",mode:"front|float"} 悬浮窗外框固定16:9、页面按1024宽排版缩小(state视口宽≈1024,zoomFactor≈0.5,截图为小窗物理像素);用户最小化或Agent操作进行中延后应用,不拉起窗口',
+      sessionStart:'开始 AI 会话(不改变音量)',sessionEnd:'结束 AI 会话(不改变音量)',
+      stopBeforePublish:'停在发布前并返回 state',publish:'默认拦截,不自动发布'}}
+}
+module.exports={COORDINATE_SYSTEM,ACTIONS,SCROLL_EXPECTED,invalid,parseScroll,normalizeText,
+ scoreCandidate,pickCandidate,cleanEditableValue,toViewportPoint,viewportMeta,timeoutBudget,TimeoutError,helpDoc,
+ scoreSubmitCandidate,judgeSendConfirmation,screenshotPlan,screenshotMaxBytes,SUBMIT_WORDS}

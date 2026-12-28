@@ -15,11 +15,24 @@ async function main(){
   }
   if(!cfg.url||!cfg.token){console.error('缺少 RELAY_URL / RELAY_TOKEN(或 --config 配置文件)');process.exit(2)}
   const command=JSON.parse(args[0]||'{}')
-  const res=await fetch(cfg.url.replace(/\/+$/,'')+'/command',{
-    method:'POST',
-    headers:{'content-type':'application/json','x-relay-token':cfg.token},
-    body:JSON.stringify({deviceId:cfg.deviceId||'default',...command})
-  })
+  // 超时分层:控制端 = 中继 timeoutSec + 5s,不先于中继放弃
+  const relaySec=Math.min(120,Math.max(5,Number(command.timeoutSec)||60))
+  let res
+  try{
+    res=await fetch(cfg.url.replace(/\/+$/,'')+'/command',{
+      method:'POST',
+      headers:{'content-type':'application/json','x-relay-token':cfg.token},
+      body:JSON.stringify({deviceId:cfg.deviceId||'default',...command}),
+      signal:AbortSignal.timeout((relaySec+5)*1000)
+    })
+  }catch(e){
+    const isTimeout=e.name==='TimeoutError'||e.name==='AbortError'
+    console.log(JSON.stringify({ok:false,code:isTimeout?'timeout':'relay_unreachable',layer:'controller',
+      stage:isTimeout?'dispatched':'connect',
+      error:(isTimeout?'controller timeout waiting for relay: ':'relay unreachable: ')+e.message,
+      timeoutMs:(relaySec+5)*1000,retryable:true,mayHaveExecuted:isTimeout}))
+    process.exit(1)
+  }
   console.log(await res.text())
   if(!res.ok)process.exit(1)
 }

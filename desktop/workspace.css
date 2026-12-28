@@ -57,8 +57,10 @@ section{width:min(1540px,94%);margin:28px auto 24px}
 #empty{text-align:center;padding:68px 0;color:var(--muted)}
 #filter{margin:0;width:clamp(108px,17vw,232px);min-width:80px;padding:7px 13px;border-radius:12px;font-size:13px}
 #filter:focus{border-color:var(--accent)}
-#downloads.ongoing,#downloadBadge{color:var(--accent)}
+#downloads.ongoing,#downloadBadge.ongoing,#downloadBadge.unseen{color:var(--accent)}
+#downloadBadge{position:relative}
 #downloadBadge.ongoing{background:var(--tint)}
+#downloadBadge.unseen::after{content:'';position:absolute;right:5px;top:5px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bar)}
 h1{font-size:30px;margin:0;letter-spacing:-.6px}
 #total{padding:2px 9px;border-radius:20px;font-size:13px;font-weight:600;background:var(--hover);color:var(--muted)}
 #sync{margin-left:auto;color:var(--muted);font-size:13px}

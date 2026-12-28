@@ -24,6 +24,8 @@ button,input{font:inherit;color:inherit}
 .tab .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .tab .spin{width:13px;height:13px;flex:none;border-radius:50%;border:2px solid var(--tint);border-top-color:var(--accent);animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
+.tab .mute{flex:none;width:14px;height:14px;display:grid;place-items:center;color:var(--muted)}
+.tab .mute[hidden]{display:none}
 .tab .close{flex:none;width:20px;height:20px;border:0;border-radius:4px;background:none;color:var(--muted);cursor:pointer;display:grid;place-items:center;padding:0}
 .tab .close:hover{background:var(--hover);color:var(--text)}
 #newTab{-webkit-app-region:no-drag;flex:none;width:28px;height:28px;margin:0 2px 5px;border:none;border-radius:6px;background:none;cursor:pointer;color:var(--muted);display:inline-flex;align-items:center;justify-content:center}
