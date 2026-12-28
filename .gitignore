@@ -21,3 +21,6 @@ permissions.json
 ui-state.json
 downloads.json
 desktop/*.err
+
+relay/relay-tokens.json
+relay/relay-tokens.json.tmp

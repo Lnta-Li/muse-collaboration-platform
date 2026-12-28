@@ -242,8 +242,6 @@ function buildCard(id){
  const meta=node(art,'div','','meta')
  const refresh=btn(meta,'刷新额度',()=>call('refresh',{id}),'refresh')
  const time=node(meta,'span')
- btn(meta,'新建网页',()=>call('browser',{id}),'external')
- btn(meta,'安全箱登录',()=>savedLogin(id),'key')
  btn(meta,'账号设置',()=>editAccount(id),'settings')
  btn(meta,'打开',()=>show(id)).className='open'
  return {art,paint(){
@@ -370,6 +368,7 @@ function processActions(){
 }
 $('dialog').addEventListener('close',()=>setTimeout(processActions,0))
 desk.status((id,data)=>{
+ if(data.appVersion){$('#appVersion').textContent='V'+String(data.appVersion).replace(/^V/,'');return}
  if(!model)return
  if(data.find&&id===selected&&!mode){findBox.hidden=false;query.focus();query.select();return}
  if(data.found&&id===selected){match.textContent=data.found.count?data.found.current+'/'+data.found.count:'无结果';return}
@@ -417,6 +416,7 @@ document.addEventListener('keydown',e=>{
 })
 setInterval(()=>{if(model&&mode)render()},60000)
 run(async()=>{
+ try{const v=await call('version');if(v?.version)$('#appVersion').textContent='V'+String(v.version).replace(/^V/,'')}catch{}
  model=await call('accounts')
  const saved=model.ui||{}
  applySize(saved.cardSize)

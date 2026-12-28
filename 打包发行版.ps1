@@ -1,6 +1,6 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.6.1]
-param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.6.1')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.7.10]
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.7.10')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'
@@ -46,8 +46,8 @@ $app = Join-Path $out 'resources\app'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 $files = @(
   'workbench.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
-  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','menu.cjs','menu-preload.cjs','menu.html','signin.cjs','vault.cjs','observe.cjs','preload.cjs',
-  'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs'
+  'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','menu.cjs','menu-preload.cjs','menu.html','signin.cjs','automation.cjs','automation-cli.cjs','vault.cjs','observe.cjs','preload.cjs',
+  'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs','browser-store.cjs','relay-client.cjs','panel.html','panel.js','panel-preload.cjs'
 )
 foreach ($f in $files) {
   $src = Join-Path $desktop $f
@@ -73,7 +73,7 @@ $readme = @"
 2. 双击「多AI协作平台.exe」即可打开，不需要安装 Node 或其他软件。
 3. 首次打开是全新环境，账号需要重新登录；点协作中心「添加账号」或顶栏「＋」添加。
 
-4. 协作中心 → 设置 → 下载与保存位置 可选默认目录或每次询问。Ctrl+J 查看下载。
+4. 内建浏览器为多标签（每标签绑定成员身份，标签显示备注名与颜色）；地址栏合并网址/百度搜索，历史（Ctrl+H）、收藏、下载（Ctrl+J）在顶栏右侧，三横杠菜单含缩放/查找/系统浏览器打开/清除数据。协作中心 → 设置 → 下载与保存位置 可选默认目录或每次询问。
 5. 新消息提醒可点击切换成员。已改密码可在安全密码箱确认更新。
 
 说明：
@@ -96,7 +96,7 @@ if (Test-Path -LiteralPath $live) {
   if (((Get-Item -LiteralPath $live).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
       (Get-ChildItem -LiteralPath $live -Recurse -Force -Attributes ReparsePoint)) { throw '原目录包含链接' }
   $manifest = Join-Path $live 'release-files.json'
-  $managed = @(Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json)
+  $managed = Get-Content -LiteralPath $manifest -Raw -Encoding UTF8 | ConvertFrom-Json
   foreach ($item in Get-ChildItem -LiteralPath $live -File -Recurse -Force) {
     if ($item.FullName -ne $manifest -and $item.FullName.Substring($live.Length+1) -notin $managed) { throw '发行目录中存在额外文件，请先移出' }
   }
@@ -131,3 +131,4 @@ Write-Output "ZIP_MB=$zipMB"
     Remove-Item -LiteralPath $stage -Recurse -Force
   }
 }
+

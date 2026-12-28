@@ -15,12 +15,31 @@ const icons={
  '全选':'M4 8V4H8M16 4H20V8M20 16V20H16M8 20H4V16M8 8H16V16H8Z',
  '后退':'M20 12H4L11 5M4 12L11 19','前进':'M4 12H20L13 5M20 12L13 19',
  '刷新':'M20 10A8 8 0 1 0 19 16M20 4V10H14',
- '刷新额度':'M20 10A8 8 0 1 0 19 16M20 4V10H14M12 8V12L15 14',
+ '刷新额度':'M20 10A8 8 0 1 0 19 16M20 4V10H14',
  '下载':'M12 3V15M7 10L12 15L17 10M4 16V20H20V16',
+ '在新标签页打开链接':'M12 5v14M5 12h14',
+ '在独立窗口打开链接':'M13 4H20V11M20 4L10 14M9 5H5Q3 5 3 7V19Q3 21 5 21H17Q19 21 19 19V15',
+ '新建标签页':'M12 5v14M5 12h14',
+ '分离为独立窗口':'M8 4H20V16M4 8H16V20H4Z',
+ '分离当前标签为独立窗口':'M8 4H20V16M4 8H16V20H4Z',
+ '复制链接':'M10 8L13 5A4.3 4.3 0 0 1 19 11L16 14M8 10L5 13A4.3 4.3 0 0 0 11 19L14 16M9 15L15 9',
+ '关闭标签页':'M6 6l12 12M18 6L6 18',
+ '关闭其他标签页':'M6 6l12 12M18 6L6 18',
+ '关闭右侧标签页':'M6 6l12 12M18 6L6 18',
+ '放大':'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-3.8-3.8M11 8v6M8 11h6',
+ '缩小':'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-3.8-3.8M8 11h6',
+ '在页面中查找':'M11 5a6 6 0 1 0 0 12 6 6 0 0 0 0-12M20 20l-3.8-3.8',
+ '收藏此页':'M12 4l2.3 4.8 5.2.7-3.8 3.6.9 5.2L12 15.9l-4.6 2.4.9-5.2L4.5 9.5l5.2-.7Z',
+ '取消收藏此页':'M12 4l2.3 4.8 5.2.7-3.8 3.6.9 5.2L12 15.9l-4.6 2.4.9-5.2L4.5 9.5l5.2-.7Z',
+ '历史记录':'M4 12a8 8 0 1 1 2.3 5.6M4 12H2.8M12 8v4l3 2',
+ '在系统浏览器中打开':'M13 4H20V11M20 4L10 14M9 5H5Q3 5 3 7V19Q3 21 5 21H17Q19 21 19 19V15',
+ '下载与保存位置':'M12 3V15M7 10L12 15L17 10M4 16V20H20V16',
+ '清除浏览数据…':'M3 6H21M9 6V3H15V6M6 6L7 21H17L18 6M10 10V17M14 10V17',
  '链接':'M10 8L13 5A4.3 4.3 0 0 1 19 11L16 14M8 10L5 13A4.3 4.3 0 0 0 11 19L14 16M9 15L15 9'
 }
-ipcRenderer.once('show-items',(_,items)=>{
+ipcRenderer.on('show-items',(_,{token,items})=>{
  const root=document.querySelector('main')
+ root.replaceChildren()
  const choose=i=>ipcRenderer.send('select-item',i)
  items.forEach(({type,label,enabled,accelerator},i)=>{
    if(type==='separator')return root.append(document.createElement('hr'))
@@ -28,7 +47,7 @@ ipcRenderer.once('show-items',(_,items)=>{
    b.disabled=enabled===false;b.setAttribute('role','menuitem')
    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path')
    svg.setAttribute('viewBox','0 0 24 24')
-   p.setAttribute('d',icons[label]||icons[label.startsWith('下载')?'下载':'链接'])
+   p.setAttribute('d',icons[label]||icons[label.startsWith('下载')?'下载':label.startsWith('恢复缩放')?'在页面中查找':'链接'])
    svg.append(p);b.append(svg,label)
    if(accelerator){
      const key=document.createElement('small')
@@ -52,4 +71,5 @@ ipcRenderer.once('show-items',(_,items)=>{
  }
  document.oncontextmenu=e=>e.preventDefault()
  document.onmousedown=e=>{if(!e.target.closest('main'))choose(-1)}
+ void root.offsetHeight;requestAnimationFrame(()=>requestAnimationFrame(()=>{void root.offsetHeight;ipcRenderer.send('menu-painted',token)}))
 })

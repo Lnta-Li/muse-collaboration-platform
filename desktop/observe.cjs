@@ -1,6 +1,11 @@
 'use strict'
 // Sandboxed, isolated preload. No page-facing API, message text or media URLs.
 const {ipcRenderer}=require('electron')
+// AI 操作接管/交还:页面特效胶囊按钮经 postMessage 通知主进程(仅暂停/继续,低风险)
+addEventListener('message',e=>{
+  if(e.source===window&&e.data&&(e.data.__aiTakeover==='takeover'||e.data.__aiTakeover==='return'))
+    ipcRenderer.send('ai-takeover',e.data.__aiTakeover)
+})
 // Observe success messages only. Never inspect values, submitted data or OTPs.
 if(process.isMainFrame&&(['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://auth.meta.com','https://accountscenter.meta.com','https://accountscenter.facebook.com'].includes(location.origin)||location.protocol==='data:')){
  addEventListener('DOMContentLoaded',()=>{
@@ -106,4 +111,165 @@ if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai','data:'].includ
     login()
     // Reuse the observer for slow sign-ins, even after a long MFA pause.
   },{once:true})
+}
+// ===== 内建浏览器多站点密码:输入框旁下拉填充(Edge式),多步登录跨页跟随 =====
+// Runs in every frame (nodeIntegrationInSubFrames) so iframe logins work too;
+// credentials are keyed by this frame's origin and checked again in main.
+if(/^https?:$/.test(location.protocol)){
+  const USER_HINT=/user|login|account|email|e-mail|phone|mobile|账号|帐号|账户|邮箱|邮件|手机|用户名|登录名/i
+  const OTP_HINT=/one-time|otp|verify|verification|captcha|验证码|校验码/i
+  const visible=el=>!!el&&el.isConnected&&!el.disabled&&el.type!=='hidden'&&
+    el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden'
+  const hintOf=el=>[el.autocomplete,el.name,el.id,el.placeholder,el.getAttribute('aria-label')].filter(Boolean).join(' ')
+  const isPassword=el=>el?.tagName==='INPUT'&&el.type==='password'&&visible(el)
+  const isUsername=(el,hasPw)=>{
+    if(el?.tagName!=='INPUT'||!visible(el)||!['text','email','tel',''].includes(el.type))return false
+    const hint=hintOf(el)
+    if(OTP_HINT.test(hint))return false
+    if(/username|email/.test(el.autocomplete||''))return true
+    if(USER_HINT.test(hint))return true
+    // Same-page login without hints: nearest text field before the password.
+    return !!hasPw
+  }
+  const fields=()=>{
+    const inputs=[...document.querySelectorAll('input')].filter(visible)
+    const pw=inputs.find(isPassword)||null
+    const users=inputs.filter(el=>el!==pw&&isUsername(el,!!pw))
+    const user=(pw?users.filter(e=>e.compareDocumentPosition(pw)&Node.DOCUMENT_POSITION_FOLLOWING).at(-1):null)||users[0]||null
+    return {pw,user}
+  }
+  const kindOf=el=>{
+    if(isPassword(el))return 'password'
+    const {pw}=fields()
+    return isUsername(el,!!pw)?'username':null
+  }
+  // Remember the account chosen/typed in step 1 so the password step can
+  // preselect it after a route change. Login name only, never the password.
+  const rememberKey='__lab_login_'+location.origin
+  const remembered=()=>{try{return sessionStorage.getItem(rememberKey)||''}catch{return ''}}
+  const remember=login=>{try{login?sessionStorage.setItem(rememberKey,login):sessionStorage.removeItem(rememberKey)}catch{}}
+  let box=null,anchor=null,accounts=null,loading=null
+  const hide=()=>{box?.remove();box=null;anchor=null}
+  const setValue=(el,v)=>{
+    if(!el)return
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,v)
+    el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:v}))
+    el.dispatchEvent(new Event('change',{bubbles:true}))
+  }
+  const fill=async login=>{
+    let c=null
+    try{c=await ipcRenderer.invoke('site-credential-fill',location.origin,login)}catch{}
+    if(!c)return
+    const {pw,user}=fields(),kind=anchor?kindOf(anchor):null
+    if(kind==='password'||!user){
+      setValue(pw,c.password)
+      if(user&&!user.value)setValue(user,c.login)
+    }else{
+      setValue(user,c.login)
+      if(pw)setValue(pw,c.password)
+    }
+    remember(c.login);hide()
+    ;(pw&&kind!=='password'?pw:anchor)?.focus()
+  }
+  const place=()=>{
+    if(!box||!anchor||!anchor.isConnected)return hide()
+    const r=anchor.getBoundingClientRect()
+    if(!r.width)return hide()
+    const width=Math.max(240,Math.min(r.width,420))
+    box.style.width=width+'px'
+    box.style.left=Math.max(8,Math.min(r.left,innerWidth-width-8))+'px'
+    const below=r.bottom+6,boxH=box.offsetHeight||120
+    box.style.top=(below+boxH>innerHeight-8&&r.top-boxH-6>8?r.top-boxH-6:below)+'px'
+  }
+  const show=async el=>{
+    const kind=kindOf(el)
+    if(!kind)return hide()
+    anchor=el
+    if(!accounts){
+      loading=loading||ipcRenderer.invoke('site-credential-offer',location.origin)
+        .then(r=>accounts=Array.isArray(r?.accounts)?r.accounts:(r?.login?[r.login]:[]))
+        .catch(()=>accounts=[])
+      await loading;loading=null
+      if(anchor!==el||document.activeElement!==el)return
+    }
+    if(!accounts.length)return hide()
+    hide();anchor=el
+    box=document.createElement('div')
+    box.setAttribute('data-lab-credential-box','')
+    box.style.cssText='position:fixed;z-index:2147483647;background:#fff;color:#1b1e28;border:1px solid #d8dce6;border-radius:10px;box-shadow:0 10px 32px rgba(15,23,42,.22);padding:6px;font:14px/1.45 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;box-sizing:border-box'
+    const head=document.createElement('div')
+    head.textContent='已保存的账号'
+    head.style.cssText='padding:5px 10px 3px;font-size:12px;color:#7a8194'
+    box.append(head)
+    const last=remembered()
+    const ordered=[...accounts].sort((a,b)=>(b===last)-(a===last))
+    for(const login of ordered){
+      const item=document.createElement('button')
+      item.type='button'
+      item.setAttribute('data-lab-credential-item',login)
+      item.style.cssText='display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:none;border:0;border-radius:7px;padding:8px 10px;cursor:pointer;color:inherit;font:inherit;box-sizing:border-box'
+      const key=document.createElement('span')
+      key.textContent='🔑';key.style.cssText='font-size:15px;flex:none'
+      const text=document.createElement('span')
+      text.style.cssText='min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'
+      text.textContent=login
+      const dots=document.createElement('span')
+      dots.textContent='••••••••';dots.style.cssText='margin-left:auto;color:#9aa1b5;letter-spacing:2px;flex:none'
+      item.append(key,text,dots)
+      item.onmouseenter=()=>item.style.background='#eef3fd'
+      item.onmouseleave=()=>item.style.background='none'
+      item.onmousedown=e=>e.preventDefault()
+      item.onclick=()=>fill(login)
+      box.append(item)
+    }
+    document.body.append(box);place()
+  }
+  addEventListener('focusin',e=>{if(kindOf(e.target))show(e.target);else if(!box?.contains(e.target))hide()},true)
+  addEventListener('click',e=>{
+    if(box?.contains(e.target))return
+    if(kindOf(e.target))show(e.target)
+  },true)
+  addEventListener('focusout',e=>{
+    if(anchor&&e.target===anchor)setTimeout(()=>{if(document.activeElement!==anchor&&!box?.contains(document.activeElement))hide()},120)
+  },true)
+  addEventListener('keydown',e=>{if(e.key==='Escape')hide()},true)
+  addEventListener('scroll',place,true)
+  addEventListener('resize',place)
+  // Step transitions (X-style): a password field appearing already focused,
+  // or the anchored field being replaced, re-offers beside the new field.
+  let lastActive=null
+  const watch=()=>{
+    if(anchor&&!anchor.isConnected)hide()
+    const active=document.activeElement
+    // Only auto-offer when focus moved to a (new) login field, e.g. the
+    // password step autofocuses; never resurrect after Escape/blur hide.
+    if(active!==lastActive){
+      lastActive=active
+      if(active&&kindOf(active)&&anchor!==active)show(active)
+    }else if(box)place()
+  }
+  addEventListener('DOMContentLoaded',()=>{
+    new MutationObserver(watch).observe(document.body,{childList:true,subtree:true})
+    watch()
+  },{once:true})
+  // Capture for save prompt: same-page or multi-step (username from step 1).
+  let captured=''
+  const capture=()=>{
+    const {pw,user}=fields()
+    const login=(user?.value||remembered()||'').trim()
+    if(!pw?.value||!login)return
+    remember(login)
+    const mark=login+'\n'+pw.value
+    if(mark===captured)return
+    captured=mark
+    ipcRenderer.send('site-credential-captured',{origin:location.origin,login,password:pw.value})
+  }
+  addEventListener('input',e=>{
+    if(kindOf(e.target)==='username'&&e.target.value.trim())remember(e.target.value.trim())
+  },true)
+  addEventListener('submit',capture,true)
+  addEventListener('click',e=>{
+    if(e.target?.closest?.('button,[type=submit],[role=button]'))setTimeout(capture,0)
+  },true)
+  addEventListener('keydown',e=>{if(e.key==='Enter'&&isPassword(e.target))capture()},true)
 }

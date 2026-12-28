@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'">
+<title>面板</title>
+<style>
+:root{color-scheme:light dark;--sheet:#fff;--text:#191d30;--muted:#626a80;--border:#dfe3ee;--hover:#eef1f8;--tint:#e6f0fd;--accent:#0568dd;--danger:#c0392b}
+@media(prefers-color-scheme:dark){:root{--sheet:#22232c;--text:#f2f3fa;--muted:#acb4cb;--border:#343947;--hover:#2e303c;--tint:#1d3352;--accent:#7ab5f5;--danger:#ff8a7a}}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;padding:10px;background:transparent;color:var(--text);font:13.5px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;overflow:hidden}
+main{height:100%;display:flex;flex-direction:column;background:var(--sheet);border:1px solid color-mix(in srgb,var(--border) 65%,transparent);border-radius:14px;box-shadow:0 12px 36px #0b18362e,0 2px 8px #0b18361a;overflow:hidden}
+header{display:flex;align-items:center;gap:8px;padding:12px 14px 8px}
+header h1{font-size:14px;margin:0;font-weight:650}
+.who{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--muted)}
+.who i{width:8px;height:8px;border-radius:50%;background:var(--member,#0568dd)}
+header .sp{flex:1}
+button{font:inherit;color:inherit}
+.ghost{border:0;background:none;color:var(--muted);cursor:pointer;border-radius:7px;padding:4px 8px;font-size:12px}
+.ghost:hover{background:var(--hover);color:var(--text)}
+#filter{margin:2px 12px 8px;height:32px;border:1px solid var(--border);border-radius:16px;background:transparent;padding:0 13px;outline:none;color:inherit;font:inherit}
+#filter:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--tint)}
+#list{flex:1;overflow:auto;padding:2px 6px 8px;scrollbar-width:thin}
+.row{display:flex;align-items:center;gap:10px;width:100%;text-align:left;border:0;background:none;border-radius:9px;padding:8px;cursor:pointer}
+.row:hover{background:var(--hover)}
+.row .fav{width:18px;height:18px;flex:none;display:grid;place-items:center;color:var(--muted)}
+.row .fav img{width:16px;height:16px;border-radius:3px}
+.row .main{flex:1;min-width:0}
+.row .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .u{font-size:11.5px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .meta{flex:none;font-size:11px;color:var(--muted);text-align:right}
+.row .x{flex:none;width:24px;height:24px;border:0;border-radius:6px;background:none;color:var(--muted);cursor:pointer;display:grid;place-items:center;opacity:0}
+.row:hover .x{opacity:1}
+.row .x:hover{background:var(--tint);color:var(--danger)}
+.bar{height:4px;border-radius:2px;background:var(--tint);margin-top:5px;overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:2px;transition:width .25s ease-out}
+.state{font-size:11.5px;color:var(--muted)}
+.state.err{color:var(--danger)}
+.acts{display:flex;gap:2px;flex:none}
+.acts button{border:0;background:none;color:var(--accent);cursor:pointer;border-radius:6px;padding:3px 7px;font-size:12px}
+.acts button:hover{background:var(--tint)}
+.empty{padding:36px 20px;text-align:center;color:var(--muted)}
+footer{display:flex;gap:6px;padding:8px 12px;border-top:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
+footer button{flex:1;border:0;background:var(--hover);border-radius:8px;padding:7px;cursor:pointer;color:var(--text);font-size:12.5px}
+footer button:hover{background:var(--tint);color:var(--accent)}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<main>
+<header><h1 id="title">历史</h1><span class="who"><i id="dot"></i><span id="who"></span></span><span class="sp"></span><button class="ghost" id="clear">清除</button></header>
+<input id="filter" placeholder="搜索" spellcheck="false" autocomplete="off">
+<div id="list"></div>
+<footer id="footer"></footer>
+</main>
+<script src="panel.js"></script>
+</body></html>

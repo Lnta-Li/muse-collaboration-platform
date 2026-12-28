@@ -15,6 +15,8 @@ class Accounts{
         alias TEXT NOT NULL, hidden INTEGER NOT NULL DEFAULT 0, snapshot TEXT NOT NULL DEFAULT '{}',
         avatar TEXT, lastActivity INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS migration(version INTEGER PRIMARY KEY);`)
+    const cols=this.db.prepare('PRAGMA table_info(accounts)').all().map(c=>c.name)
+    if(!cols.includes('fileWhitelist'))this.db.exec("ALTER TABLE accounts ADD COLUMN fileWhitelist TEXT NOT NULL DEFAULT '[]'")
     if(!this.db.prepare('SELECT 1 FROM migration WHERE version=1').get())this.importLegacy(home)
   }
   importLegacy(home){
@@ -45,8 +47,8 @@ class Accounts{
     }catch(e){this.db.exec('ROLLBACK');throw e}
   }
   list(){
-    return this.db.prepare("SELECT uuid AS id,code,partition,alias,hidden,snapshot,avatar,lastActivity FROM accounts ORDER BY code='MAIN' DESC,rowid").all()
-      .map(m=>({...m,main:m.code==='MAIN',snapshot:JSON.parse(m.snapshot)}))
+    return this.db.prepare("SELECT uuid AS id,code,partition,alias,hidden,snapshot,avatar,lastActivity,fileWhitelist FROM accounts ORDER BY code='MAIN' DESC,rowid").all()
+      .map(m=>({...m,main:m.code==='MAIN',snapshot:JSON.parse(m.snapshot),fileWhitelist:JSON.parse(m.fileWhitelist||'[]')}))
   }
   add(label){
     const all=this.list()
@@ -61,6 +63,12 @@ class Accounts{
     const label=alias(value)
     this.db.prepare('UPDATE accounts SET alias=? WHERE uuid=?').run(label,m.id)
     m.alias=label
+  }
+  setWhitelist(m,list){
+    if(!Array.isArray(list)||list.length>50)throw Error('Invalid whitelist')
+    const clean=[...new Set(list.map(x=>{if(typeof x!=='string'||!x.trim()||x.length>1024)throw Error('Invalid path');return x.trim()}))]
+    this.db.prepare('UPDATE accounts SET fileWhitelist=? WHERE uuid=?').run(JSON.stringify(clean),m.id)
+    m.fileWhitelist=clean;return clean
   }
   hide(m,hidden){
     if(m.main||(!hidden&&this.list().filter(m=>!m.hidden).length>=10))throw Error('Invalid')

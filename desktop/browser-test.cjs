@@ -5,6 +5,7 @@ const home=fs.mkdtempSync(path.join(__dirname,'tmp-browser-'))
 fs.writeFileSync(path.join(home,'.isolated-test'),'')
 const out=path.join(home,'output')
 fs.mkdirSync(out)
+const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function check(){
  const electron=await _electron.launch({executablePath:process.env.TEST_RELEASE||path.join(__dirname,'node_modules/electron/dist/electron.exe'),
    args:[...(process.env.TEST_RELEASE?[]:[path.join(__dirname,'workbench.cjs')]),'--ui-test'],env:{...process.env,LAB_HOME:home},timeout:30000})
@@ -12,7 +13,9 @@ async function check(){
   const watchdog=setTimeout(()=>electron.process().kill(),50000)
   watchdog.unref()
   electron.on('close',()=>clearTimeout(watchdog))
-  const p=await electron.firstWindow()
+  let p
+    for(let i=0;i<80&&!p;i++){p=electron.windows().find(w=>w.url().endsWith('/workspace.html'));if(!p)await sleep(100)}
+    assert(p,'workspace window')
   p.setDefaultTimeout(8500)
   await p.locator('nav .chosen').waitFor()
   const click=async label=>{await p.getByRole('button',{name:label,exact:true}).click();await p.waitForFunction(()=>!busy)}
@@ -40,15 +43,26 @@ async function check(){
   },out)
   await click('协作中心')
   const context=async locator=>{
-    const pending=electron.waitForEvent('window',{timeout:5000})
+    const t0=Date.now()
     await locator.click({button:'right'})
-    const menu=await pending
+    let menu
+    for(let i=0;i<50&&!menu;i++){
+      menu=electron.windows().find(page=>page.url().endsWith('/menu.html'))
+      if(menu&&await menu.locator('button').count())break
+      menu=undefined;await p.waitForTimeout(20)
+    }
+    assert(menu,'menu window shown')
     await menu.locator('button').first().waitFor({timeout:4000})
+    console.log('menu popup ms',Date.now()-t0)
     assert.equal(await menu.locator('button:not(:has(svg path))').count(),0)
     return async action=>{
-      const closed=menu.waitForEvent('close',{timeout:4000})
-      await action(menu).catch(e=>{if(!menu.isClosed())throw e})
-      await closed
+      await action(menu)
+      for(let i=0;i<50;i++){
+        const visible=await electron.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows().some(w=>w.webContents.getURL().endsWith('menu.html')&&w.isVisible()))
+        if(!visible)break
+        if(i===49)throw Error('menu did not hide')
+        await p.waitForTimeout(20)
+      }
     }
   }
   const memberMenu=await context(p.locator('article').first())
@@ -70,7 +84,15 @@ async function check(){
   await click('更改文件夹')
   assert(!await p.locator('#askSave').isChecked())
   await click('关闭')
-  await p.locator('article').first().getByLabel('新建网页').click()
+  await p.locator('article').first().click({button:'right'})
+  let memberMenu0
+  for(let i=0;i<60;i++){
+    memberMenu0=electron.windows().find(w=>w.url().endsWith('/menu.html'))
+    if(memberMenu0&&await memberMenu0.locator('button').count())break
+    memberMenu0=undefined;await sleep(100)
+  }
+  assert(memberMenu0,'member menu')
+  await memberMenu0.getByRole('menuitem',{name:/以成员身份新建网页/}).click()
   let b
   for(let i=0;i<80&&!b;i++){
     b=electron.windows().find(page=>page.url().endsWith('/browser.html'))
@@ -90,16 +112,24 @@ async function check(){
   })
   const view=await inspect()
   assert(view.same&&view.visible&&view.url.includes('offline.invalid'))
-  await b.locator('#zoomIn').click()
+  await b.locator('#menuBtn').click()
+  let zoomMenu
+  for(let i=0;i<60;i++){
+    zoomMenu=electron.windows().find(w=>w.url().endsWith('/menu.html'))
+    if(zoomMenu&&await zoomMenu.locator('button').count()>3)break
+    zoomMenu=undefined;await sleep(100)
+  }
+  assert(zoomMenu,'browser menu')
+  await zoomMenu.getByRole('menuitem',{name:/放大/}).click()
   await b.getByText('110%',{exact:true}).waitFor()
   await b.locator('#zoom').click()
   await b.keyboard.press('Control+f')
   await b.locator('#findText').fill('article')
   await b.waitForFunction(()=>document.querySelector('#findCount').textContent.includes('/2'))
-  assert.equal((await inspect()).offset,106)
+  assert.equal((await inspect()).offset,126)
   await b.locator('#findClose').click()
-  await b.locator('#search').fill('offline')
-  await b.locator('#search').press('Enter')
+  await b.locator('#address').fill('offline')
+  await b.locator('#address').press('Enter')
   await b.waitForFunction(()=>document.querySelector('#address').value.includes('baidu.com'))
   const settled=async target=>{
     for(let i=0;i<100;i++){
@@ -131,6 +161,15 @@ async function check(){
   }
   for(const name of ['sample.txt','sample (1).txt'])assert.equal(fs.readFileSync(path.join(out,name),'utf8'),'offline')
   await b.locator('#files').click()
+  let panel
+  for(let i=0;i<50&&!panel;i++){
+    panel=electron.windows().find(page=>page.url().endsWith('/panel.html'))
+    if(panel&&await panel.locator('.row').count()===2)break
+    panel=undefined;await p.waitForTimeout(100)
+  }
+  assert(panel,'downloads panel shows two records')
+  await panel.keyboard.press('Escape')
+  await p.locator('#downloads').click()
   await p.locator('#askSave').check()
   await p.waitForFunction(()=>!document.querySelector('#askSave').disabled)
   assert(await p.evaluate(async()=> (await desk.command({op:'downloads'})).ask))

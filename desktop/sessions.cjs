@@ -87,7 +87,7 @@ function prefs(id){
     })
     stores.set(id,s)
   }
-  return {session:stores.get(id),sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
+  return {session:stores.get(id),sandbox:true,contextIsolation:true,nodeIntegration:false,nodeIntegrationInSubFrames:true,devTools:false,webSecurity:true}
 }
 // 跳转链接统一走内部浏览器(继承成员登录态),不再跳系统浏览器;reader 后台页保持全拦截
 function parseHttp(url){try{const u=new URL(url);return /^https?:$/.test(u.protocol)?u:null}catch{return null}}
