@@ -19,15 +19,26 @@ function Confirm-ReleaseIdle {
   }
 }
 Confirm-ReleaseIdle
-$stage = Join-Path $outRoot ('.build-' + [guid]::NewGuid().ToString('N'))
+# 项目规则:只保留最终版本。构建暂存放系统临时目录,不进发行版目录,结束必清理。
+$tempRoot = $env:TEMP
+if (-not $tempRoot -or -not (Test-Path -LiteralPath $tempRoot)) { $tempRoot = [IO.Path]::GetTempPath() }
+$stage = Join-Path $tempRoot ('muse-platform-build-' + [guid]::NewGuid().ToString('N'))
 $out = Join-Path $stage $name
 $zip = "$out.zip"
 $old = Join-Path $stage 'previous'
 $oldZip = "$old.zip"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 $stage = (Resolve-Path -LiteralPath $stage).Path
-if ((Split-Path $stage -Parent) -ne $outRoot) { throw '临时路径异常' }
-$keep = $false
+if ((Split-Path $stage -Parent) -ne (Resolve-Path -LiteralPath $tempRoot).Path) { throw '临时路径异常' }
+function Move-DirAny($src,$dst){
+  # 跨卷 Directory.Move 会失败:同卷改名,跨卷拷贝后删源
+  if ([IO.Path]::GetPathRoot($src) -eq [IO.Path]::GetPathRoot($dst)) { [IO.Directory]::Move($src,$dst) }
+  else { Copy-Item -LiteralPath $src -Destination $dst -Recurse -Force; Remove-Item -LiteralPath $src -Recurse -Force }
+}
+function Move-FileAny($src,$dst){
+  if ([IO.Path]::GetPathRoot($src) -eq [IO.Path]::GetPathRoot($dst)) { [IO.File]::Move($src,$dst) }
+  else { Copy-Item -LiteralPath $src -Destination $dst -Force; Remove-Item -LiteralPath $src -Force }
+}
 try {
 
 # 1. Electron 本体
@@ -87,7 +98,7 @@ $readme = @"
 2. 双击「多AI协作平台.exe」即可打开，不需要安装 Node 或其他软件。
 3. 首次打开是全新环境，账号需要重新登录；点协作中心「添加账号」或顶栏「＋」添加。
 
-4. 内建浏览器为多标签（每标签绑定成员身份，标签显示备注名与颜色）；地址栏合并网址/百度搜索，历史（Ctrl+H）、收藏、下载（Ctrl+J）在顶栏右侧，三横杠菜单含缩放/查找/系统浏览器打开/清除数据。协作中心 → 设置 → 下载与保存位置 可选默认目录或每次询问。
+4. 内建浏览器为多标签（每标签绑定成员身份，标签显示账号名与颜色）；地址栏合并网址/百度搜索，历史（Ctrl+H）、收藏、下载（Ctrl+J）在顶栏右侧，三横杠菜单含缩放/查找/系统浏览器打开/清除数据。协作中心 → 设置 → 下载与保存位置 可选默认目录或每次询问。
 5. 新消息提醒可点击切换成员。已改密码可在安全密码箱确认更新。
 
 说明：
@@ -118,20 +129,22 @@ if (Test-Path -LiteralPath $live) {
 if (Test-Path -LiteralPath $bundle) {
   if (-not (Test-Path -LiteralPath $bundle -PathType Leaf) -or ((Get-Item -LiteralPath $bundle).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'ZIP 路径异常' }
 }
-$keep = $true
 try {
-  if (Test-Path -LiteralPath $live) { [IO.Directory]::Move($live,$old) }
-  if (Test-Path -LiteralPath $bundle) { [IO.File]::Move($bundle,$oldZip) }
-  [IO.Directory]::Move($out,$live)
-  [IO.File]::Move($zip,$bundle)
+  if (Test-Path -LiteralPath $live) { Move-DirAny $live $old }
+  if (Test-Path -LiteralPath $bundle) { Move-FileAny $bundle $oldZip }
+  Move-DirAny $out $live
+  Move-FileAny $zip $bundle
 } catch {
-  if (-not (Test-Path -LiteralPath $out)) { [IO.Directory]::Move($live,$out) }
-  if (Test-Path -LiteralPath $oldZip) { [IO.File]::Move($oldZip,$bundle) }
-  if (Test-Path -LiteralPath $old) { [IO.Directory]::Move($old,$live) }
-  $keep = $false
+  if (-not (Test-Path -LiteralPath $out) -and (Test-Path -LiteralPath $live)) { Move-DirAny $live $out }
+  if (Test-Path -LiteralPath $oldZip) { Move-FileAny $oldZip $bundle }
+  if (Test-Path -LiteralPath $old) { Move-DirAny $old $live }
   throw
 }
-$keep = $false
+# 只留最终版:清掉发行版目录里旧流程遗留的过程/历史目录
+foreach ($legacy in Get-ChildItem -LiteralPath $outRoot -Force -Directory |
+  Where-Object { $_.Name -match '^(\.build-|\.previous-|\.update-(staged|backup)-|\.muse-update-(staging|backup)-|staging-v)' }) {
+  Remove-Item -LiteralPath $legacy.FullName -Recurse -Force
+}
 $out = $live
 $zip = $bundle
 $folderMB = '{0:N1}' -f ((Get-ChildItem -LiteralPath $out -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
@@ -141,7 +154,10 @@ Write-Output "ZIP=$zip"
 Write-Output "FOLDER_MB=$folderMB"
 Write-Output "ZIP_MB=$zipMB"
 } finally {
-  if (-not $keep -and (Split-Path $stage -Parent) -eq $outRoot -and (Split-Path $stage -Leaf) -match '^\.build-[a-f0-9]{32}$') {
+  # 暂存无条件清理(成功/失败都一样),发行版目录只留最终文件夹+ZIP
+  if ((Split-Path $stage -Parent) -eq (Resolve-Path -LiteralPath $tempRoot).Path -and
+      (Split-Path $stage -Leaf) -match '^muse-platform-build-[a-f0-9]{32}$' -and
+      (Test-Path -LiteralPath $stage)) {
     Remove-Item -LiteralPath $stage -Recurse -Force
   }
 }

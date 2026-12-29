@@ -55,16 +55,15 @@ const q=id=>model.snapshots[id]||{}
 const member=id=>model.members.find(m=>m.id===id)
 const list=()=>model.members.filter(m=>!m.hidden)
 const mainId=()=>model.members.find(m=>m.main).id
-const defaultAlias=a=>!a||a==='主 Muse'||a==='待登录账号'||/^成员\s*[A-Z]$/.test(a)
+// 名称是 Muse 名字(snapshot.name,nameSource=muse),与头像一起在刷新时同步;
+// 本地不设备注名。资料未到/未登录时给状态占位,不显示旧备注。
 function name(id){
- const m=member(id)
- if(!defaultAlias(m.alias))return m.alias
- const i=list().findIndex(x=>x.id===id)
- return '成员'+String.fromCharCode(65+(i<0?list().length:i))
+ // 单一数据源:主进程 displayName(快照推送/成员列表),本地不算名称逻辑。
+ return q(id).displayName||member(id)?.displayName||'Muse01'
 }
 function accountName(id){
  const s=q(id)
- return s.email||s.name||'待登录账号'
+ return s.email||s.name||'未登录'
 }
 const stamp=t=>new Date(t).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
 function countdown(target,approx=false,now=Date.now()){
@@ -239,39 +238,6 @@ function buildCard(id){
  art.oncontextmenu=e=>{e.preventDefault();call('memberMenu',{id}).catch(()=>{})}
  const pic=node(head,'div','','avatar'),text=node(head,'div','','idtext')
  const line=node(text,'div','','nameLine'),title=node(line,'h2')
- // 备注名编辑:悬浮用户名区显示铅笔,点击变对勾+输入框,点对勾保存(卡片不再有设置入口)。
- const nameInput=node(line,'input','','nameInput');nameInput.hidden=true;nameInput.maxLength=48
- nameInput.setAttribute('aria-label','备注名')
- let editingName=false
- const nameBtn=node(line,'button','','nameEdit');nameBtn.type='button'
- const paintNameBtn=()=>{nameBtn.replaceChildren();icon(nameBtn,editingName?'check':'edit',14)
-   nameBtn.title=editingName?'保存备注名':'修改备注名';nameBtn.setAttribute('aria-label',nameBtn.title)
-   nameBtn.classList.toggle('editing',editingName)}
- paintNameBtn()
- nameBtn.onclick=()=>run(async()=>{
-   if(!editingName){
-     editingName=true;title.hidden=true;nameInput.hidden=false
-     nameInput.value=defaultAlias(member(id).alias)?'':member(id).alias
-     nameInput.placeholder='默认：'+name(id);paintNameBtn();nameInput.focus();nameInput.select();return
-   }
-   const alias=nameInput.value.trim()||(member(id).main?'主 Muse':'待登录账号')
-   await call('rename',{id,alias})
-   editingName=false;title.hidden=false;nameInput.hidden=true;paintNameBtn();await reloadModel()
- })
- const cancelNameEdit=()=>{editingName=false;title.hidden=false;nameInput.hidden=true;paintNameBtn()}
- // 失焦/点击输入框以外区域默认取消编辑(不保存);只有点对勾(或回车)才保存。
- // 点对勾时 mousedown 先于 blur 触发,用标记区分,避免保存被误判为取消。
- let nameBtnPressed=false
- nameBtn.addEventListener('mousedown',()=>{if(editingName)nameBtnPressed=true})
- nameInput.addEventListener('blur',()=>{
-   if(!editingName)return
-   if(nameBtnPressed){nameBtnPressed=false;return}
-   cancelNameEdit()
- })
- nameInput.onkeydown=e=>{
-   if(e.key==='Enter'){e.preventDefault();nameBtn.click()}
-   if(e.key==='Escape')cancelNameEdit()
- }
  if(member(id).main)node(line,'span','主账号','primaryLabel')
  const subtitle=node(text,'small'),badge=node(head,'span','','badge')
  const metrics=node(art,'div','','metrics')
@@ -284,7 +250,7 @@ function buildCard(id){
    const s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
    avatar(pic,id);title.textContent=title.title=name(id)
-   subtitle.textContent=subtitle.title=accountName(id)+(s.avatarFailures?' · 头像待重试':'')
+   subtitle.textContent=subtitle.title=(s.email||(s.name?'已登录账号':'登录后同步Muse名字'))+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=unread.get(id)?'新消息':label
    badge.className='badge '+(unread.get(id)?'new':color)
    const stale=s.state!=='已登录'||!s.at||now-s.at>(s.interval||600000)+120000

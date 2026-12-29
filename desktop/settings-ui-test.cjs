@@ -1,5 +1,5 @@
 'use strict'
-// 系统设置全屏页隔离验证:左分类导航/各分类/口令复制/返回协作中心/卡片铅笔改名/无已移除与账号设置
+// 系统设置全屏页隔离验证:左分类导航/各分类/口令复制/返回协作中心/无备注名/无已移除与账号设置
 const {_electron}=(()=>{try{return require('playwright')}catch{return require('playwright-core')}})()
 const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict')
 const home=fs.mkdtempSync(path.join(__dirname,'tmp-settings-ui-'))
@@ -18,22 +18,11 @@ async function main(){
   assert.equal(await p.evaluate(()=>!!document.querySelector('#restore')),false,'no restore button')
   assert.equal(await p.evaluate(()=>document.querySelector('#settings').title),'系统设置')
   assert.equal(await p.evaluate(()=>[...document.querySelectorAll('article button')].some(b=>(b.getAttribute('aria-label')||'').includes('账号设置'))),false,'no per-card settings')
-  // 卡片铅笔改名:悬停显示,点击变输入框+对勾,保存生效
+  // 无备注名编辑:卡片无铅笔/输入框,名称来自已登录账号资料(隔离环境未登录占位)
   const card=p.locator('article').first()
-  await card.locator('.nameLine').hover();await sleep(300)
-  await card.locator('.nameEdit').click();await sleep(300)
-  await card.locator('.nameInput').fill('测试备注')
-  await card.locator('.nameEdit').click();await sleep(600)
-  assert.equal(await card.locator('.nameLine h2').textContent(),'测试备注','pencil rename saved')
-  console.log('PASS pencil rename')
-  // 失焦取消:再编辑改字后点输入框以外区域,应取消且不保存
-  await card.locator('.nameLine').hover();await sleep(200)
-  await card.locator('.nameEdit').click();await sleep(300)
-  await card.locator('.nameInput').fill('不应保存')
-  await p.locator('.heading h1').click();await sleep(400)
-  assert.equal(await card.locator('.nameInput').isHidden(),true,'blur cancels edit')
-  assert.equal(await card.locator('.nameLine h2').textContent(),'测试备注','blur does not save')
-  console.log('PASS blur cancel rename')
+  assert.equal(await card.locator('.nameEdit').count(),0,'no pencil rename')
+  assert.equal(await card.locator('.nameInput').count(),0,'no remark input')
+  console.log('PASS no remark rename on card')
   // 打开系统设置全屏页
   await p.locator('#settings').click();await sleep(600)
   assert.equal(await p.evaluate(()=>!document.querySelector('#settingsPage').hidden),true,'settings page visible')
@@ -70,6 +59,7 @@ async function main(){
   assert(!membersText.includes('文件白名单'),'whitelist not in members')
   assert(!membersText.includes('手动输入')&&!membersText.includes('添加路径'),'manual path input absent')
   assert(membersText.includes('尚未保存网站密码'),'empty site passwords note')
+  assert(!membersText.includes('备注名'),'no remark name in settings')
   const emptyH=await p.evaluate(()=>{const el=[...document.querySelectorAll('.emptyRow')].find(e=>e.textContent.includes('尚未保存'));return el?el.getBoundingClientRect().height:0})
   assert(emptyH>=50,'empty row height like normal row: '+emptyH)
   await p.screenshot({path:path.join(shotDir,'02-成员账号.png')})

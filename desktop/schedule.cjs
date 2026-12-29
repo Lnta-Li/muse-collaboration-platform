@@ -11,7 +11,7 @@ function due(m,now=Date.now(),reason='timer'){
   const quota=forced||(!backoff&&(!s.at||now-s.at>=(reason==='complete'?5*MIN:interval(m,now))))
   const avatarDelay=Math.min(HOUR,5*MIN*2**Math.min(4,Math.max(0,(s.avatarFailures||0)-1)))
   const identity=forced||(!s.avatarChecked||now-s.avatarChecked>=(s.avatarFailures?avatarDelay:HOUR))
-  return {quota,identity}
+  return {quota,identity,manual:forced}
 }
 function queue(run,report){
   const pending=new Map()
@@ -32,11 +32,11 @@ function queue(run,report){
     push(id,job){
       if(closed||!job.quota&&!job.identity)return
       if(busy?.id===id&&!job.login){
-        job={quota:job.quota&&!busy.quota,identity:job.identity&&!busy.identity}
+        job={quota:job.quota&&!busy.quota,identity:job.identity&&!busy.identity,manual:job.manual}
         if(!job.quota&&!job.identity)return
       }
       const prev=pending.get(id)
-      pending.set(id,{quota:job.quota||!!prev?.quota,identity:job.identity||!!prev?.identity})
+      pending.set(id,{quota:job.quota||!!prev?.quota,identity:job.identity||!!prev?.identity,manual:job.manual||!!prev?.manual,login:job.login||!!prev?.login})
       if(!prev)report(id,{scanning:true})
       next()
     },

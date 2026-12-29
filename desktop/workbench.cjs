@@ -1,4 +1,4 @@
-const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,clipboard,shell,screen,session,Tray,Menu,nativeImage}=require('electron')
+const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,clipboard,shell,screen,session,Tray,Menu,nativeImage,net}=require('electron')
 const {normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist}=require('./app-settings.cjs')
 const updater=require('./updater.cjs')
 const {popup,warmup:warmupMenu,setTheme:setMenuTheme}=require('./menu.cjs')
@@ -13,7 +13,9 @@ const {signIn}=require('./signin.cjs')
 const fs=require('node:fs'),path=require('node:path')
 const {pathToFileURL}=require('node:url')
 const test=process.argv.includes('--ui-test')
-const home=test?process.env.LAB_HOME:path.join(process.env.LOCALAPPDATA,'MuseCollaborationLab','v1')
+const home=test?process.env.LAB_HOME:path.join(
+ process.env.LOCALAPPDATA||path.join(app.getPath('appData'),'..','Local'),
+ 'MuseCollaborationLab','v1')
 if(test && !fs.existsSync(path.join(home,'.isolated-test')))throw Error('Test profile required')
 fs.mkdirSync(home,{recursive:true})
 // 全局兜底:未捕获异常只记日志不弹系统错误框不崩(窗口关闭后定时推送等竞态)
@@ -96,6 +98,29 @@ let updateDecision=null,updateChecking=null
 let updateJob={phase:'idle',latest:null,received:0,total:0,percent:null,
  speed:0,message:'',cancellable:false}
 let updateAbort=null,updateChild=null,updateJobPushAt=0
+// 上次覆盖更新结果:成功/失败都在关于页明说,不静默;读后删除结果文件,
+// 并清理 AppData 更新暂存与发行版目录里旧版遗留的 .update-* 目录
+// (项目规则:只留最终版,过程历史版本不留)。
+try{
+ const updDir=path.join(home,'update')
+ const resultFile=path.join(updDir,'update-result.json')
+ if(fs.existsSync(resultFile)){
+  const r=JSON.parse(fs.readFileSync(resultFile,'utf8').replace(/^\ufeff/,''))
+  updateJob={...updateJob,phase:r.ok?'idle':'error',latest:r.version||null,
+   message:r.ok?('已更新到 '+updater.versionLabel(r.version))
+    :('上次更新失败，已回退到当前版本：'+(r.message||'未知原因')+'（详情见 update/update.log）')}
+  fs.rmSync(resultFile,{force:true})
+ }
+ for(const name of fs.existsSync(updDir)?fs.readdirSync(updDir):[])
+  if(/^(release\.zip(\.part)?|extracted|apply-update\.ps1|update-ready\.txt|update-config\.json|backup-)/.test(name))
+   fs.rmSync(path.join(updDir,name),{recursive:true,force:true})
+ if(app.isPackaged){
+  const parent=path.dirname(path.dirname(process.execPath))
+  for(const name of fs.readdirSync(parent))
+   if(/^\.update-(staged|backup)-/.test(name)||/^\.muse-update-(staging|backup)-/.test(name))
+    fs.rmSync(path.join(parent,name),{recursive:true,force:true})
+ }
+}catch(e){logCrash('updateResult',e)}
 function setUpdateJob(patch,force){
  updateJob={...updateJob,...patch,
   cancellable:updater.isUpdateCancellable(patch.phase||updateJob.phase)}
@@ -112,8 +137,28 @@ function pushUpdateState(){notify('',{update:updateState()})}
 // 不受未认证 API 60次/小时/IP 限流;只有发现新版才取资产,API 失败
 // 回退 expanded_assets 页面。错误区分限流/网络,不裸抛 HTTP 码。
 function httpsGetText(url,opts){
- const https=require('node:https')
  const o=opts||{}
+ // Electron net 走系统代理/证书存储,不同设备代理环境下检查更新也能通;
+ // 不跟随重定向(latest 通道要读 302 Location)。
+ if(net&&net.fetch){
+  return (async()=>{
+   const ctrl=new AbortController()
+   const timer=setTimeout(()=>ctrl.abort(),o.timeout||20000)
+   try{
+    const res=await net.fetch(url,{redirect:'manual',signal:ctrl.signal,
+     headers:{'User-Agent':updater.userAgent(app.getVersion()),...(o.headers||{})}})
+    const headers={}
+    res.headers.forEach((v,k)=>{headers[k.toLowerCase()]=v})
+    let body=await res.text()
+    if(body.length>2e6)body=body.slice(0,2e6)
+    return {status:res.status,headers,body}
+   }catch(e){
+    if(e.name==='AbortError')throw Object.assign(Error('timeout'),{code:'ETIMEDOUT'})
+    throw e
+   }finally{clearTimeout(timer)}
+  })()
+ }
+ const https=require('node:https')
  return new Promise((resolve,reject)=>{
   const req=https.get(url,{headers:{'User-Agent':updater.userAgent(app.getVersion()),
    ...(o.headers||{})},timeout:o.timeout||20000},res=>{
@@ -221,16 +266,30 @@ async function runUpdateJob(d){
  const exeName=path.basename(process.execPath)
  const workDir=path.join(home,'update')
  const zipPath=path.join(workDir,'release.zip')
- const extractDir=path.join(workDir,'extracted')
  const logFile=path.join(workDir,'update.log')
  const fsp=fs.promises
  updateAbort=new AbortController()
  const signal=updateAbort.signal
  const cancelled=()=>signal.aborted
+ let stagingDir=null
  try{
   await fsp.mkdir(workDir,{recursive:true})
-  await fsp.rm(zipPath,{force:true}).catch(()=>{})
-  // 下载:流式异步 + 进度推送 + 可取消
+  // 预检:磁盘/可写/模式,下载前就报人话错误,不白下 146MB
+  const need=(d.asset.size||150*1048576)*3
+  const pre=await updater.preflightUpdate({installDir,workDir,needBytes:need})
+  if(!pre.ok)throw Object.assign(Error(pre.errors[0]),{human:true})
+  const parent=path.dirname(installDir)
+  const stamp=Date.now()
+  // rename 模式:暂存与安装同卷相邻目录,覆盖是目录改名(快且原子);
+  // copy 模式(父目录只读):暂存/备份在 AppData,逐文件拷贝覆盖。
+  // 暂存都是过程文件,成功/失败必清理,发行版目录只留最终版。
+  stagingDir=pre.mode==='rename'
+   ?path.join(parent,'.muse-update-staging-'+stamp)
+   :path.join(workDir,'extracted')
+  const backupDir=pre.mode==='rename'
+   ?path.join(parent,'.muse-update-backup-'+stamp)
+   :path.join(workDir,'backup-'+stamp)
+  // 下载:流式异步 + 进度推送 + 可取消 + 断点续传/重试
   setUpdateJob({phase:'downloading',latest:d.latest,received:0,
    total:d.asset.size||0,percent:d.asset.size?0:null,speed:0,
    message:'正在下载 '+d.latest+' 发行版…'},true)
@@ -251,30 +310,13 @@ async function runUpdateJob(d){
     throw Object.assign(Error('下载文件 SHA256 校验不通过，已中止更新，程序未改动'),{human:true})
   }
   if(cancelled())throw Object.assign(Error('已取消'),{code:'UPDATE_CANCELLED'})
-  // 解压:子进程异步执行(旧版 同步子进程阻塞主进程,界面假死)
+  // 解压:原生 Node ZIP(UTF-8 文件名/ZIP64/长路径),不依赖 PowerShell
   setUpdateJob({phase:'extracting',message:'校验通过，正在解压发行包…'},true)
-  const {execFile,spawn}=require('node:child_process')
-  await fsp.rm(extractDir,{recursive:true,force:true})
-  await fsp.mkdir(extractDir,{recursive:true})
-  // Expand-Archive 对 zip 内中文文件名会报错,改 .NET ZipFile UTF-8 解压
-  const extractPs=[
-   "$ErrorActionPreference='Stop'",
-   'Add-Type -AssemblyName System.IO.Compression',
-   'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-   "$arc=[System.IO.Compression.ZipFile]::Open('"+zipPath.replace(/'/g,"''")+"',[System.IO.Compression.ZipArchiveMode]::Read,[System.Text.Encoding]::UTF8)",
-   'foreach($e in $arc.Entries){if($e.Name){',
-   " $dest=Join-Path '"+extractDir.replace(/'/g,"''")+"' ($e.FullName -replace '/','\\')",
-   ' New-Item -ItemType Directory -Force -Path (Split-Path $dest)|Out-Null',
-   ' [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,$dest,$true)}}',
-   '$arc.Dispose()'].join('\n')
-  await new Promise((resolve,reject)=>{
-   updateChild=execFile('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass',
-    '-EncodedCommand',Buffer.from(extractPs,'utf16le').toString('base64')],
-    {timeout:180000,windowsHide:true},err=>{
-     updateChild=null
-     if(cancelled())return reject(Object.assign(Error('已取消'),{code:'UPDATE_CANCELLED'}))
-     if(err)return reject(Object.assign(Error('发行包解压失败，已中止更新，程序未改动'),{human:true}))
-     resolve()})
+  await fsp.rm(stagingDir,{recursive:true,force:true})
+  await updater.extractZip(zipPath,stagingDir,{signal}).catch(e=>{
+   if(e.code==='UPDATE_CANCELLED')throw e
+   const human=updater.humanFsError(e,'解压发行包')
+   throw Object.assign(Error(human||('发行包解压失败：'+String(e.message||e)+'，已中止更新，程序未改动')),{human:true})
   })
   if(cancelled())throw Object.assign(Error('已取消'),{code:'UPDATE_CANCELLED'})
   const findRoot=async dir=>{
@@ -287,7 +329,7 @@ async function runUpdateJob(d){
     if(e.isDirectory()){const r=await findRoot(path.join(dir,e.name));if(r)return r}
    return null
   }
-  const newRoot=await findRoot(extractDir)
+  const newRoot=await findRoot(stagingDir)
   if(!newRoot)throw Object.assign(Error('发行包结构不符（未找到程序文件），已中止更新，程序未改动'),{human:true})
   try{
    const pkg=JSON.parse(await fsp.readFile(path.join(newRoot,'resources','app','package.json'),'utf8'))
@@ -297,33 +339,48 @@ async function runUpdateJob(d){
    if(e.human)throw e
    throw Object.assign(Error('发行包校验失败：'+String(e.message||e)+'，已中止更新，程序未改动'),{human:true})
   }
-  // 覆盖准备:异步搬移 staged 目录,生成回退脚本后重启换入
+  // 覆盖:原生 helper(本程序 exe 以 Node 模式运行当前 updater 代码),
+  // 不经 PowerShell/脚本文件/执行策略,中文与空格路径全程 Unicode;
+  // 配置走 UTF-8 JSON 文件,等 ready 标记再退出避免竞态。
   setUpdateJob({phase:'staging',message:'正在准备覆盖更新，程序马上重启…'},true)
-  const stagedDir=path.join(path.dirname(installDir),'.update-staged-'+Date.now())
-  try{await fsp.rename(newRoot,stagedDir)}
-  catch{await fsp.cp(newRoot,stagedDir,{recursive:true})}
-  const backupDir=path.join(path.dirname(installDir),'.update-backup-'+Date.now())
-  const script=updater.buildUpdateScript({pid:process.pid,installDir,newDir:stagedDir,
-   backupDir,exeName,logFile})
-  const scriptPath=path.join(workDir,'apply-update.ps1')
-  await fsp.writeFile(scriptPath,script,'utf8')
-  const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',scriptPath],
-   {detached:true,stdio:'ignore',windowsHide:true})
+  const readyFile=path.join(workDir,'update-ready.txt')
+  const resultFile=path.join(workDir,'update-result.json')
+  const configFile=path.join(workDir,'update-config.json')
+  await fsp.rm(readyFile,{force:true}).catch(()=>{})
+  await fsp.rm(resultFile,{force:true}).catch(()=>{})
+  await fsp.writeFile(configFile,JSON.stringify({pid:process.pid,installDir,
+   newDir:newRoot,backupDir,exeName,logFile,readyFile,resultFile,
+   expectedVersion:d.latest,mode:pre.mode,
+   cleanupPaths:[zipPath,zipPath+'.part',stagingDir]}),'utf8')
+  const {spawn}=require('node:child_process')
+  const child=spawn(process.execPath,
+   ['-e','require(process.argv[1]).runApplyHelper(process.argv[2])',
+    path.join(__dirname,'updater.cjs'),configFile],
+   {detached:true,stdio:'ignore',windowsHide:true,
+    env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}})
   child.unref()
+  let ready=false
+  for(let i=0;i<75&&!ready;i++){
+   await new Promise(r=>setTimeout(r,200))
+   ready=await fsp.access(readyFile).then(()=>true).catch(()=>false)
+  }
+  if(!ready)throw Object.assign(Error('覆盖更新程序未能启动（可能被杀毒软件拦截），已中止更新，程序未改动，可重试或把程序文件夹加入杀毒白名单'),{human:true})
   setUpdateJob({phase:'restarting',
    message:'更新已下载校验完成，程序将重启并覆盖到 '+d.latest},true)
   setTimeout(()=>{quitting=true;captureUi();saveUi(true);app.quit()},600)
  }catch(e){
   // 取消/失败都清半成品,程序未改动,可重试
   await fsp.rm(zipPath,{force:true}).catch(()=>{})
-  await fsp.rm(extractDir,{recursive:true,force:true}).catch(()=>{})
+  await fsp.rm(zipPath+'.part',{force:true}).catch(()=>{})
+  if(stagingDir)await fsp.rm(stagingDir,{recursive:true,force:true}).catch(()=>{})
   if(cancelled()||e.code==='UPDATE_CANCELLED'||e.name==='AbortError'){
    setUpdateJob({phase:'cancelled',speed:0,
     message:'已取消更新，下载的半成品已清理，程序未改动'},true)
   }else{
-   const c=e.classified||(!e.human&&updater.classifyNetworkError(e))
+   const human=e.human?e.message:updater.humanFsError(e,'更新')
+   const c=e.classified||(!human&&updater.classifyNetworkError(e))
    setUpdateJob({phase:'error',speed:0,
-    message:e.human?e.message:('更新失败：'+(c?c.message:String(e.message||e))+'，程序未改动，可重试')},true)
+    message:human||('更新失败：'+(c?c.message:String(e.message||e))+'，程序未改动，可重试')},true)
   }
  }finally{
   updateAbort=null;updateChild=null
@@ -405,7 +462,7 @@ const alerts=new AccountAlerts({
  focus:activateMember,
  show:(id,kind,click)=>{
    if(!Notification.isSupported())return
-   const n=new Notification({title:memberLabel(members.get(id)),body:kind==='complete'?'任务已完成 · 点击查看':'有新消息 · 点击查看',icon:path.join(__dirname,'assets','icon.png')})
+   const n=new Notification({title:displayName(members.get(id)),body:kind==='complete'?'任务已完成 · 点击查看':'有新消息 · 点击查看',icon:path.join(__dirname,'assets','icon.png')})
    n.on('click',click)
    n.on('failed',()=>notify('',{error:'请检查 Windows 通知设置'}))
    n.show()
@@ -426,7 +483,7 @@ function notify(id,state){
 function snapshot(m){
  const {video:v,...info}=m.snapshot
  const {seen,...publicVideo}=v||{}
- return {...info,video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:m.snapshot.avatarKind==='muse-blob-v2'?m.avatar:null}
+ return {...info,displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:m.snapshot.avatarKind==='muse-blob-v2'?m.avatar:null}
 }
 function update(m,q,avatar){
  if(closing||m.hidden)return
@@ -436,22 +493,30 @@ const runner=queue(async(id,job)=>{
  const m=members.get(id)
  if(!m||m.hidden||closing)return
  const before=m.snapshot
- const needName=!before.name||before.state==='需登录'||Date.now()-before.nameAt>=6*HOUR||(!before.email&&Date.now()-(before.emailAt||0)>=6*HOUR)
+ const needName=!!job.manual||!museNameOf(before)||before.state==='需登录'||Date.now()-before.nameAt>=6*HOUR||(!before.email&&Date.now()-(before.emailAt||0)>=6*HOUR)
  let data={}
  const wc=views.get(id)?.webContents
  if(!job.quota&&wc&&isMuse(wc)){
    data=await portrait(wc,false,true).catch(()=>({}))
+ }
+ // 最快直读:页面 Muse 名字一拿到就立即落盘推送,不等额度/头像流程。
+ if(data.name&&validMuseName(data.name)&&museNameOf(m.snapshot)!==data.name){
+   const q0={...m.snapshot,name:data.name,nameSource:'muse',nameAt:Date.now()}
+   update(m,q0,m.avatar)
  }
  if(job.quota||!data.avatar||needName)
    data=await read(m.partition,test?pathToFileURL(path.join(__dirname,'settings-test.html')).href:null,{...job,needName})
  if(closing||m.hidden)return
  const {name,email,avatar,...fields}=data
  const old=m.snapshot,now=Date.now()
- const changed=old.email&&email?old.email.toLowerCase()!==email.toLowerCase():old.name&&name&&old.name!==name
+ const changed=!!(old.email&&email&&old.email.toLowerCase()!==email.toLowerCase())
  const previous=changed?{}:old
  const q={...previous,...fields}
- if(name){q.name=name;q.nameSource='profile';q.nameAt=now}
+ if(name&&validMuseName(name)){q.name=name;q.nameSource='muse';q.nameAt=now}
+  else if(q.nameSource!=='muse'){delete q.name;delete q.nameSource}
  if(email)q.email=email
+ // 已登出:清掉旧账号名称/邮箱/头像,不拿旧资料冒充当前账号。
+ if(fields.state==='需登录'){delete q.name;delete q.nameSource;delete q.email;delete q.avatarKind}
  if(needName&&job.quota)q.emailAt=now
  if(job.quota){
    q.checked=now
@@ -468,12 +533,14 @@ const runner=queue(async(id,job)=>{
  }
  if(job.identity)q.portraitVersion=2
  if(avatar)q.avatarKind='muse-blob-v2'
- update(m,q,avatar||(!changed?m.avatar:null))
+ update(m,q,fields.state==='需登录'?null:avatar||(!changed?m.avatar:null))
 },notify)
 function request(m,reason){
  if(!m||m.hidden||closing)return
  const job=due(m,Date.now(),reason)
  if(m.snapshot.portraitVersion!==2&&!runner.ids().includes(m.id))job.identity=true
+ // Muse 名字缺失/旧账号名残留:启动即强制重读,不等手动刷新或小时周期。
+ if(!museNameOf(m.snapshot)&&m.snapshot.state!=='需登录'&&!runner.ids().includes(m.id)){job.identity=true;job.manual=true}
  runner.push(m.id,{...job,login:reason==='login'})
 }
 function schedule(){
@@ -724,7 +791,7 @@ function select(m,login=false){
 function model(){
  const list=[...members.values()]
  const opened=ui.opened.filter(id=>{const m=members.get(id);return m&&!m.hidden})
- return {members:list.map(({id,code,alias,main,hidden})=>({id,code,alias,main,hidden})),
+ return {members:list.map(m=>({id:m.id,code:m.code,main:m.main,hidden:m.hidden,displayName:displayName(m)})),
  snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids(),
  ui:{opened,cardSize:ui.cardSize,theme:ui.settings.theme,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
 }
@@ -794,7 +861,7 @@ async function handle(d){
    await shell.openExternal(pages[d.page]);return true
  }
  if(d.op==='add'){
-   const m=db.add(d.alias)
+   const m=db.add()
    members.set(m.id,m)
    return m.id
  }
@@ -864,7 +931,6 @@ async function handle(d){
      for(const b of [...browserWindows.values()])
        for(const t of [...b.tabs])if(t.member===m)closeTab(b,t.id)
      break
-   case 'rename':db.rename(m,d.alias);break
   case 'sitePasswords':return vault.siteList(m.id)
   case 'sitePasswordDelete':vault.siteRemove(m.id,String(d.origin),d.login?String(d.login):undefined);return vault.siteList(m.id)
   case 'sitePasswordReveal':{
@@ -878,7 +944,7 @@ async function handle(d){
 }
 
 // ===== 内部浏览器:多标签窗口,每标签绑定成员身份(session partition 隔离) =====
-// 新建默认同窗新标签;不同身份可同窗共存,标签以备注名+颜色标识防串号。
+// 新建默认同窗新标签;不同身份可同窗共存,标签以 Muse 名字+颜色标识防串号。
 const browserWindows=new Map() // shell webContents id -> entry
 // 窗口呈现统一走 window-policy:用户意图与 Agent 意图分离。
 // 不再有"误激活归还焦点"逻辑——它会把 AI 窗口打到其他应用底层且与用户点击打架;
@@ -901,11 +967,22 @@ function resolveInput(text){
  if(!/\s/.test(t)&&/^[^\s]+\.[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(t))return 'https://'+t
  return 'https://www.baidu.com/s?wd='+encodeURIComponent(t)
 }
-function memberLabel(m){
+// 单一数据源:Muse 名字只在这里算一次(reader 从 muse-name/头像卡片读,
+// 刷新时与头像一起同步;账号名/邮箱前缀/handle 永不作显示名)。
+// 卡片/标签页/设置/悬浮/菜单/通知/自动化全部消费 displayName,不再各算各的。
+function validMuseName(name){
+ return typeof name==='string'&&!!name.trim()&&name.length<=64&&!name.includes('@')
+  &&!/^[a-z0-9]{8,}$/.test(name)&&!/^\d+$/.test(name)
+}
+function museNameOf(s){return s&&s.nameSource==='muse'&&validMuseName(s.name)?s.name:''}
+function displayName(m){
+ const s=m?.snapshot||{}
+ const muse=museNameOf(s)
+ if(muse)return muse
+ // 默认占位按成员顺序编号 Muse01/02...,取到真实 Muse 名字后自动替换。
  const list=[...members.values()].filter(x=>!x.hidden)
- const i=list.findIndex(x=>x.id===m.id)
- const def='成员'+String.fromCharCode(65+(i<0?list.length:i))
- return (!m.alias||m.alias==='主 Muse'||m.alias==='待登录账号'||/^成员\s*[A-Z]$/.test(m.alias))?def:m.alias
+ const idx=m&&m.id?list.findIndex(x=>x.id===m.id):-1
+ return 'Muse'+String((idx>=0?idx:0)+1).padStart(2,'0')
 }
 function memberColor(m){return MEMBER_COLORS[0]}
 // AI 会话未接管 = 锁定:挡用户鼠标(锁定层)+窗口不可聚焦(焦点隔离),合成 sendInputEvent 直达页面不受影响
@@ -946,7 +1023,7 @@ function sendTo(entry,state){
 function sendTabs(entry,force=false){
  const payload={activeTabId:entry.activeTabId,tabs:entry.tabs.map(t=>({
    id:t.id,title:t.title||'新建网页',url:t.hasPage&&!t.view.webContents.isDestroyed()?t.view.webContents.getURL():'',
-   member:memberLabel(t.member),color:memberColor(t.member),
+   member:displayName(t.member),color:memberColor(t.member),
    favicon:t.favicon||'',loading:!!t.loading,muted:!!t.muteState?.muted}))}
  const sig=JSON.stringify(payload)
  if(sig===entry._tabsSig)return
@@ -964,7 +1041,7 @@ function sendActive(entry){
  const nav=wc.navigationHistory
  const url=tab.hasPage&&wc.getURL()!=='about:blank'?wc.getURL():''
  const payload={url,hasPage:tab.hasPage,error:!!tab.error,loading:!!tab.loading,
-   zoom:Math.round(wc.getZoomFactor()*100),member:memberLabel(tab.member),
+   zoom:Math.round(wc.getZoomFactor()*100),member:displayName(tab.member),
    avatar:tab.member.snapshot?.avatarKind==='muse-blob-v2'?(tab.member.avatar||null):null,
    favorite:url?browserStore.isFavorite(tab.member.id,url):false,
    favorites:browserStore.favorites(tab.member.id),
@@ -972,7 +1049,7 @@ function sendActive(entry){
  const sig=JSON.stringify(payload)
  if(sig!==entry._activeSig){entry._activeSig=sig;sendTo(entry,payload)}
  if(!entry.win.isDestroyed())
-   entry.win.setTitle((entry.owner==='ai'?'AI · ':'')+(tab.hasPage?(tab.title||'网页'):'新建网页')+' · '+memberLabel(tab.member))
+   entry.win.setTitle((entry.owner==='ai'?'AI · ':'')+(tab.hasPage?(tab.title||'网页'):'新建网页')+' · '+displayName(tab.member))
 }
 function fitBrowser(entry){
  if(!entry||!entry.win||entry.win.isDestroyed())return false
@@ -1538,7 +1615,7 @@ function setWindowMode(entry,mode,opts={}){
    entry.floatBounds=fb
    const fw2=new BrowserWindow({x:fb.x,y:fb.y,width:fb.width,height:fb.height,...winPolicy.floatWindowOptions(),
      minWidth:winPolicy.FLOAT_MIN_WIDTH,minHeight:winPolicy.FLOAT_MIN_HEIGHT,
-     title:'AI 悬浮窗 · '+memberLabel(activeTabOf(entry)?.member||{alias:''}),icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
+     title:'AI 悬浮窗 · '+displayName(activeTabOf(entry)?.member||{}),icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
      webPreferences:{...safe,partition:'local-shell'}})
    fw2.removeMenu()
    try{fw2.setAspectRatio(winPolicy.FLOAT_ASPECT)}catch{} // 拖拽宽高始终等比,不单独调宽/高
@@ -1786,7 +1863,7 @@ async function clearBrowsingData(entry){
  const m=tab.member
  const {response}=await dialog.showMessageBox(hostWin(entry),{
    type:'question',title:'清除浏览数据',
-   message:'清除「'+memberLabel(m)+'」的浏览数据？',
+   message:'清除「'+displayName(m)+'」的浏览数据？',
    detail:'只影响该身份。清除 Cookie 与站点数据会退出该身份在各网站的登录。',
    buttons:['清除缓存','清除历史记录','清除 Cookie 与站点数据','取消'],defaultId:3,cancelId:3})
  const ses=session.fromPartition(m.partition)
@@ -1864,7 +1941,7 @@ function panelState(){
  else if(panel.kind==='favorites')items=withFav(browserStore.favorites(m.id))
  else items=downloads.state().items.filter(x=>!x.memberId||x.memberId===m.id)
  const url=tab&&tab.hasPage?tab.view.webContents.getURL():'' // 协作中心下载面板 owner 为空、无 tab,不可解引用
- return {kind:panel.kind,member:memberLabel(m),color:memberColor(m),items,
+ return {kind:panel.kind,member:displayName(m),color:memberColor(m),items,
    currentUrl:/^https?:\/\//i.test(url)?url:'',currentFaved:browserStore.isFavorite(m.id,url)}
 }
 function pushPanel(){
@@ -2012,7 +2089,7 @@ ipcMain.on('site-credential-captured',async(e,d)=>{
   const host=new URL(origin).host
   const {response}=test&&process.env.LAB_DIALOG_RESPONSE!==undefined?{response:Number(process.env.LAB_DIALOG_RESPONSE)}:await dialog.showMessageBox(found.host,{
     type:'question',title:'保存密码',
-    message:(existing?'更新':'保存')+' '+host+' 的账号密码到「'+memberLabel(m)+'」？',
+    message:(existing?'更新':'保存')+' '+host+' 的账号密码到「'+displayName(m)+'」？',
     detail:'账号:'+d.login+'\n仅保存在本机加密密码箱,按身份隔离。',
     buttons:['保存','不保存','永不保存该站'],defaultId:0,cancelId:1})
   try{
@@ -2114,7 +2191,7 @@ function listAutomationTabs(m){
  for(const entry of browserWindows.values()){
    if(entry.owner!=='ai'||entry.aiMemberId!==m.id)continue
    for(const tab of entry.tabs)if(tab.member===m&&!tab.view.webContents.isDestroyed())
-     out.push({tabId:tab.id,member:m.code,label:memberLabel(m),url:tab.view.webContents.getURL(),
+     out.push({tabId:tab.id,member:m.code,label:displayName(m),url:tab.view.webContents.getURL(),
        title:tab.title,active:entry.activeTabId===tab.id,owner:'ai',muted:tabMuted(tab)})
  }
  return out
@@ -2141,7 +2218,7 @@ app.whenReady().then(async()=>{
    saveUi(true)
  }
  const automation=startAutomation({home,getWhitelist:()=>ui.fileWhitelist||[],
-   getMember:key=>[...members.values()].find(m=>!m.hidden&&(m.id===key||m.code===key||m.alias===key))||null,
+   getMember:key=>[...members.values()].find(m=>!m.hidden&&(m.id===key||m.code===key||museNameOf(m.snapshot)===key||displayName(m)===key))||null,
    resolveTab:(m,d)=>resolveAutomationTab(m,d),
    listTabs:m=>listAutomationTabs(m),
    openEntry:(m,url,opts)=>openBrowser(m,url&&/^https?:\/\//i.test(url)?url:undefined,{...(opts||{}),automation:true}),

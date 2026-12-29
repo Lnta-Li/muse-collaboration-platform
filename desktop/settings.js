@@ -101,7 +101,7 @@ function editVideo(id){
 }
 let settingsMemberId=null
 async function membersPanel(embedded){
- paneHead('成员账号','每个成员的登录与网站密码都在这里管理。备注名在协作中心卡片上点铅笔修改。')
+ paneHead('成员账号','每个成员的登录与网站密码都在这里管理。名称是该账号的 Muse 名字，与头像一起在刷新时同步更新。')
  const members=list()
  if(!members.some(m=>m.id===settingsMemberId))settingsMemberId=members[0]?.id
  const picker=group('选择成员')
@@ -121,15 +121,7 @@ async function membersPanel(embedded){
    if(control)row.append(control)
    return row
  }
- infoRow('登录账号',accountName(id)+' · 编号 '+m.code+(m.main?' · 主账号':''))
- const aliasRow=infoRow('备注名','留空使用默认名「'+name(id)+'」')
- const aliasWrap=node(aliasRow,'div','','inlineEdit')
- const alias=node(aliasWrap,'input');alias.maxLength=48;alias.autocomplete='off';alias.spellcheck=false
- alias.value=defaultAlias(m.alias)?'':m.alias;alias.placeholder='默认：'+name(id);alias.setAttribute('aria-label','备注名')
- const aliasSave=btn(aliasWrap,'保存',async()=>{
-   await call('rename',{id,alias:alias.value.trim()||(m.main?'主 Muse':'待登录账号')})
-   await reloadModel();notice('备注名已保存');await refreshSection('members')
- });aliasSave.type='button'
+ infoRow('登录账号',name(id)+(q(id).email?' · '+q(id).email:'')+' · 编号 '+m.code+(m.main?' · 主账号':''))
  node(root(),'h3','已保存的密码','groupTitle')
  node(root(),'small','内建浏览器保存的网站密码都在这里，按成员隔离，本机加密存储，无需主密码。登录网站时选择保存密码后会出现在这里。')
  const siteBox=node(root(),'div','','group')
@@ -165,12 +157,12 @@ async function startLogin(id,auth){
  dialog.close();clearForm()
  await show(id,auth)
 }
-function newEntry(alias){
- return call('add',{alias:alias.trim()||'待登录账号'}).then(async id=>{await reloadModel();return id})
+function newEntry(){
+ return call('add').then(async id=>{await reloadModel();return id})
 }
 async function addDirect(){
  if(list().length>=10)return notice('最多同时使用 10 个账号')
- const id=await newEntry('')
+ const id=await newEntry()
  await show(id)
 }
 function addAccount(){
@@ -178,13 +170,12 @@ function addAccount(){
  popup('添加账号','输入账号密码登录，或前往官方页面登录。登录时将像其他网站一样询问是否保存密码。','登录',async()=>{
    const c=read()
    if(!c.login||!c.password)return fail('请填写账号和密码')
-   const id=await newEntry(alias.value)
+   const id=await newEntry()
    await startLogin(id,c)
  })
- const alias=input('本地备注（选填）','','text',false);alias.maxLength=48
  const read=accountInputs()
  action('直接打开官方登录页',async()=>{
-   const id=await newEntry(alias.value)
+   const id=await newEntry()
    dialog.close();await show(id)
  })
 }

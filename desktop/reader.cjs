@@ -30,8 +30,10 @@ function inspect(){
     if(!item)return {}
     const raw=menu.querySelector('[data-testid="profile-name"],[data-testid="account-name"]')?.innerText?.trim()
     const email=raw&&raw.length<=128&&/^[^@\s]+@[^@\s]+$/.test(raw)?raw:''
-    const name=email?email.split('@')[0]:raw
-    return {stage:'menu',point:point(item),name:name&&name.length<=64&&!name.includes('@')&&!settings.test(name)?name:'',email}
+    // Muse 名字只认 muse-name 等专用标记,账号名/邮箱前缀绝不当名字。
+    const museRaw=(menu.querySelector('[data-testid="muse-name"],[data-testid="assistant-name"],[data-testid="agent-name"]')||document.querySelector('[data-testid="muse-name"],[data-testid="assistant-name"],[data-testid="agent-name"]'))?.innerText?.trim().split('\n')[0].trim()
+    const name=museRaw&&museRaw.length<=64&&!museRaw.includes('@')&&!/^[a-z0-9]{8,}$/.test(museRaw)&&!/^\d+$/.test(museRaw)&&!settings.test(museRaw)?museRaw:''
+    return {stage:'menu',point:point(item),name,email}
   }
   const buttons=[...document.querySelectorAll('button,[role=button]')].filter(visible)
   const bt=buttons.find(e=>settings.test(e.getAttribute('aria-label')||e.title)&&e.getBoundingClientRect().x<300)
@@ -51,12 +53,12 @@ async function profile(wc){
           if(!a.querySelector('svg image,img'))continue
           const [n,role]=a.innerText.split(String.fromCharCode(10)).map(s=>s.trim())
           if(!n||!role||(!n.includes('@')&&!/profile|个人资料|个人档案|檔案|个人主页/i.test(role)))continue
-          const label=n.startsWith('@')?n.slice(1):n.split('@')[0]
-          if(label&&label.length<=64&&!label.includes('@'))return {name:label,email:/^[^@\s]+@[^@\s]+$/.test(n)?n:''}
+          // 账号中心只有账号名/邮箱/handle,不是 Muse 名字:只取邮箱。
+          if(/^[^@\s]+@[^@\s]+$/.test(n))return {email:n}
         }
         return ''
       })()`}])
-      if(value&&value.name)return value
+      if(value&&value.email)return value
       await wait(450)
     }
   }catch{}
@@ -65,10 +67,56 @@ async function profile(wc){
 
 function identity(fixture){
   const visible=e=>e.getBoundingClientRect().width>0
-  const account=document.querySelector('[data-testid="profile-name"],[data-testid="account-name"],[data-testid="muse-name"]')
+  // Muse 名字(成员C/林晚晚/主Muse等)与账号名、邮箱是三回事:
+  // 只认 muse-name 专用标记、头像卡片里头像旁的名字行、头像 aria-label;
+  // profile-name/account-name 只用于取邮箱,handle/邮箱前缀一律拒绝。
+  const bad=/^(设置|設定|設置|Settings|已连接|未连接|Connected|Disconnected|主账号|登录|登入|Log in|Sign in|新对话|搜索|历史记录|Chats|Home|主页)$/i
+  const clean=v=>{
+    const s=String(v||'').trim().split('\n')[0].trim()
+    if(!s||s.length>64||s.includes('@')||bad.test(s))return ''
+    if(/^[a-z0-9]{8,}$/.test(s)||/^\d+$/.test(s))return ''
+    return s
+  }
+  let label=''
+  for(const sel of ['[data-testid="muse-name"]','[data-testid="assistant-name"]','[data-testid="agent-name"]','[data-testid="muse-display-name"]']){
+    const el=document.querySelector(sel)
+    if(el){label=clean(el.innerText||el.textContent);if(label)break}
+  }
+  const account=document.querySelector('[data-testid="profile-name"],[data-testid="account-name"]')
   const raw=account&&visible(account)?account.innerText.trim():''
-  const label=raw.split('@')[0].slice(0,64)
   const result={label,email:/^[^@\s]+@[^@\s]+$/.test(raw)?raw:''}
+  // 页面右侧头像下方固定是 Muse 名字 + 已连接:以状态文字为锚向上找名字行,
+  // 不依赖头像是 img 还是 video,也不依赖头像图片是否加载成功。
+  if(!result.label){
+    for(const e of document.querySelectorAll('span,div,p')){
+      if(e.childElementCount)continue
+      if(!/^(已连接|未连接|Connected|Disconnected)$/.test((e.innerText||e.textContent||'').trim()))continue
+      let n=e
+      for(let i=0;i<5&&n&&!result.label;i++,n=n.parentElement){
+        const lines=(n.innerText||n.textContent||'').split('\n').map(s=>s.trim()).filter(Boolean)
+        if(lines.length&&lines.length<=5&&(n.innerText||n.textContent||'').length<=100){
+          for(const line of lines){const c=clean(line);if(c){result.label=c;break}}
+        }
+      }
+      if(result.label)break
+    }
+  }
+  if(!result.label){
+    for(const owner of document.querySelectorAll('[role="img"][aria-label*="Muse"],[data-hatch-avatar-interaction],[data-testid="muse-avatar"]')){
+      if(!visible(owner))continue
+      const aria=owner.getAttribute('aria-label')||''
+      const m=aria.match(/^(.+?)(?:的头像|'s avatar| avatar)$/i)
+      result.label=clean(m?m[1]:'')
+      let n=owner
+      for(let i=0;i<6&&n&&!result.label;i++,n=n.parentElement){
+        const lines=(n.innerText||n.textContent||'').split('\n').map(s=>s.trim()).filter(Boolean)
+        if(lines.length&&lines.length<=5&&(n.innerText||n.textContent||'').length<=100){
+          for(const line of lines){const c=clean(line);if(c){result.label=c;break}}
+        }
+      }
+      if(result.label)break
+    }
+  }
   const candidates=document.querySelectorAll('[role="img"][aria-label*="Muse"] :is(img,video[data-hatch-avatar-layer]), [data-hatch-avatar-interaction] :is(img,video[data-hatch-avatar-layer]), [data-testid="muse-avatar"] img')
   for(const image of candidates){
     if(!fixture&&!image.currentSrc.startsWith('blob:'+location.origin+'/'))continue
@@ -83,6 +131,21 @@ function identity(fixture){
       const ctx=canvas.getContext('2d');ctx.imageSmoothingQuality='high';ctx.drawImage(image,0,0,128,128)
       result.avatar=canvas.toDataURL('image/png')
     }catch{}
+    if(!result.label){
+      const aria=owner.getAttribute('aria-label')||''
+      const m=aria.match(/^(.+?)(?:的头像|'s avatar| avatar)$/i)
+      result.label=clean(m?m[1]:'')
+    }
+    if(!result.label){
+      // 头像卡片:向上找行数很少的容器(头像+名字+已连接),取第一行合格名字。
+      let n=owner
+      for(let i=0;i<6&&n&&!result.label;i++,n=n.parentElement){
+        const lines=(n.innerText||'').split('\n').map(s=>s.trim()).filter(Boolean)
+        if(lines.length&&lines.length<=4&&(n.innerText||'').length<=80){
+          for(const line of lines){const c=clean(line);if(c){result.label=c;break}}
+        }
+      }
+    }
     break
   }
   return result
@@ -97,7 +160,7 @@ async function read(partition,fixture,job){
   const webPreferences={...prefs(partition),backgroundThrottling:false}
   if(job.identity&&!fixture)webPreferences.preload=require('node:path').join(__dirname,'portrait-preload.cjs')
   // 辅助读数窗:不进任务栏/Alt+Tab、不可聚焦、静音,不打扰用户
-  const w=new BrowserWindow({show:false,width:1360,height:900,skipTaskbar:true,focusable:false,webPreferences})
+  const w=new BrowserWindow({show:false,width:1600,height:1000,skipTaskbar:true,focusable:false,webPreferences})
   const wc=w.webContents
   try{wc.setAudioMuted(true)}catch{}
   restrict(wc,()=>{},true)
@@ -118,18 +181,18 @@ async function read(partition,fixture,job){
         if(/^https:\/\/auth\.(muse\.ai|meta\.com)\//.test(wc.getURL())&&i>10)return {state:'需登录'}
         continue
       }
-      if(job.identity&&!ret.avatar&&i<5){
+      if(job.identity&&(!ret.avatar||!ret.name)&&i<10){
         const info=await portrait(wc,fixture).catch(()=>({}))
         if(info.avatar&&!ret.avatar)ret.avatar=info.avatar
         if(info.name)ret.name=info.name
         if(info.email)ret.email=info.email
       }
-      if(!job.quota&&(ret.avatar||i>=4))break
-      if(job.identity&&!ret.avatar&&i<2)continue
+      if(!job.quota&&((ret.avatar&&ret.name)||i>=10))break
+      if(job.identity&&(!ret.avatar||!ret.name)&&i<2)continue
       if(!job.quota)continue
       const r=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'('+inspect.toString()+')()'}])
       if(r.login&&++login>4)return {state:'需登录'}
-      if(r.name)ret.name=r.name
+      if(r.name&&!ret.name)ret.name=r.name
       if(r.email)ret.email=r.email
       if(r.usage){
         const q=parseUsage(r.usage)
@@ -147,7 +210,6 @@ async function read(partition,fixture,job){
     if(job.quota&&!ret.at)ret.state='未读到额度'
     if(!fixture&&job.needName&&(!ret.name||!ret.email)&&(clicks.menu!=null||ret.avatar)){
       const p=await profile(wc)
-      if(p.name&&!ret.name)ret.name=p.name
       if(p.email)ret.email=p.email
     }
     return ret

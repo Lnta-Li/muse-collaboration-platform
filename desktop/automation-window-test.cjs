@@ -393,7 +393,7 @@ ok('download badge opens browser-style panel for current member, not settings mo
   assert.match(wb,/source:'main'/)
   // 面板内容按成员隔离(本人 + 无成员旧记录),标题带成员名
   assert.match(wb,/downloads\.state\(\)\.items\.filter\(x=>!x\.memberId\|\|x\.memberId===m\.id\)/)
-  assert.match(wb,/member:memberLabel\(m\)/)})
+  assert.match(wb,/member:displayName\(m\)/)})
 ok('download settings page still reachable from settings/menu, not from badge',()=>{
   const fs=require('node:fs'),path=require('node:path')
   const ws=fs.readFileSync(path.join(__dirname,'workspace.js'),'utf8')
@@ -1317,9 +1317,8 @@ async function globalWhitelistTests(){
  assert.equal(up.shouldShowDot(seen,d),false,'dot gone after one click')
  const d2=up.decideUpdate('1.7.18',[rel('v1.9.0',[zip('a.zip')])])
  assert.equal(up.shouldShowDot(seen,d2),true,'newer version dots again')
- const script=up.buildUpdateScript({pid:123,installDir:'E:\\app',newDir:'E:\\staged',
-   backupDir:'E:\\backup',exeName:'多AI协作平台.exe',logFile:'C:\\u.log'})
- assert.ok(script.includes('rollback')&&script.includes('Move-Item')&&script.includes('123'))
+ assert.equal(typeof up.applyUpdate,'function','native apply helper')
+ assert.equal(typeof up.extractZip,'function','native zip extract')
  const wb2=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
  assert.ok(wb2.includes("op==='updateCheck'")&&wb2.includes('checkForUpdate'),'update wiring')
  assert.ok(settings.includes('检查更新')&&settings.includes('updateSeen'),'about update UI')
@@ -1431,6 +1430,96 @@ async function updateJobTests(){
  assert.ok(settings.includes("node(vt,'small','','updateMsg')"),'hint directly under version')
  assert.ok(css.includes('.updateMsg')&&css.includes('.updateBarFill'),'progress/hint styles')
  n++;console.log('PASS V1.7.27 update background download progress/cancel/no UI lock')
+ // 更新覆盖兼容:原生 Node helper 彻底不依赖 PowerShell(脚本编码/执行
+ // 策略 Restricted/杀毒拦脚本在不同设备上都会翻车),中文+空格路径、
+ // 同卷改名换入、跨卷拷贝、占用重试、失败回退、结果首启明说。
+ const updSrc=fs2.readFileSync(path2.join(__dirname,'updater.cjs'),'utf8')
+ assert.ok(!/powershell\.exe|EncodedCommand|Move-Item/.test(updSrc+wb),
+  'no PowerShell in update chain')
+ assert.ok(wb.includes('ELECTRON_RUN_AS_NODE'),'helper runs via own exe as node')
+ assert.ok(wb.includes('extractZip')&&wb.includes('preflightUpdate'),
+  'native extract + preflight wired')
+ assert.ok(wb.includes('net.fetch'),'check channel uses system proxy')
+ assert.ok(!wb.includes("'.update-staged-'"),'no legacy staging in release dir')
+ assert.ok(wb.includes('update-result.json')&&wb.includes('上次更新失败'),'failure surfaced on next launch')
+ assert.equal(up.proxyFromEnv({HTTPS_PROXY:'127.0.0.1:7890'}).port,'7890')
+ assert.ok(up.humanFsError({code:'ENOSPC'}).includes('磁盘空间不足'))
+ assert.ok(up.humanFsError({code:'EPERM'}).includes('管理员权限'))
+ // 隔离端到端:中文+空格路径,旧版->新版改名换入,暂存/备份清理
+ const sim=fs2.mkdtempSync(path2.join(os.tmpdir(),'upd-sim-'))
+ try{
+  const parent=path2.join(sim,'发行 版');fs2.mkdirSync(parent,{recursive:true})
+  const mk=(dir,ver)=>{fs2.mkdirSync(path2.join(dir,'resources','app'),{recursive:true})
+   fs2.writeFileSync(path2.join(dir,'多AI协作平台.exe'),'exe'+ver)
+   fs2.writeFileSync(path2.join(dir,'resources','app','package.json'),
+    JSON.stringify({version:ver}))}
+  const install=path2.join(parent,'多AI协作平台');mk(install,'1.7.27')
+  const staged=path2.join(parent,'.muse-update-staging-1','多AI协作平台');mk(staged,'1.7.28')
+  const backup=path2.join(parent,'.muse-update-backup-1')
+  const work=path2.join(sim,'update');fs2.mkdirSync(work,{recursive:true})
+  const cfg={pid:0,installDir:install,newDir:staged,backupDir:backup,
+   exeName:'多AI协作平台.exe',logFile:path2.join(work,'update.log'),
+   readyFile:path2.join(work,'update-ready.txt'),
+   resultFile:path2.join(work,'update-result.json'),
+   expectedVersion:'V1.7.28',mode:'rename',launch:false,settleMs:0,
+   cleanupPaths:[path2.join(parent,'.muse-update-staging-1')]}
+  const r1=await up.applyUpdate(cfg)
+  assert.equal(r1.ok,true,'rename swap ok')
+  assert.equal(JSON.parse(fs2.readFileSync(path2.join(install,'resources','app','package.json'),'utf8')).version,'1.7.28')
+  assert.ok(!fs2.existsSync(backup),'backup cleaned')
+  assert.ok(!fs2.existsSync(path2.join(parent,'.muse-update-staging-1')),'staging cleaned')
+  assert.equal(JSON.parse(fs2.readFileSync(cfg.resultFile,'utf8')).ok,true)
+  // 失败回退:新包版本不符 -> 旧版原样恢复
+  const staged2=path2.join(parent,'.muse-update-staging-2','多AI协作平台');mk(staged2,'9.9.9')
+  const r2=await up.applyUpdate({...cfg,newDir:staged2,
+   backupDir:path2.join(parent,'.muse-update-backup-2'),
+   cleanupPaths:[path2.join(parent,'.muse-update-staging-2')]})
+  assert.equal(r2.ok,false,'version mismatch fails')
+  assert.equal(JSON.parse(fs2.readFileSync(path2.join(install,'resources','app','package.json'),'utf8')).version,'1.7.28','rollback keeps old')
+  // copy 模式(跨卷/父目录只读):逐文件覆盖 + 回退
+  const staged3=path2.join(work,'extracted','多AI协作平台');mk(staged3,'1.7.29')
+  const r3=await up.applyUpdate({...cfg,newDir:staged3,mode:'copy',
+   backupDir:path2.join(work,'backup-3'),expectedVersion:'V1.7.29',
+   cleanupPaths:[path2.join(work,'extracted')]})
+  assert.equal(r3.ok,true,'copy swap ok')
+  assert.equal(JSON.parse(fs2.readFileSync(path2.join(install,'resources','app','package.json'),'utf8')).version,'1.7.29')
+  // 预检:空间不足人话错误
+  const pre=await up.preflightUpdate({installDir:install,workDir:work,needBytes:Number.MAX_SAFE_INTEGER})
+  assert.equal(pre.ok,false);assert.ok(pre.errors[0].includes('磁盘空间不足'))
+  // 原生解压:中文文件名 zip(store+deflate 由系统 zip 生成时覆盖其一)
+  const {execFileSync}=require('child_process')
+  const srcDir=path2.join(sim,'包 源');mk(path2.join(srcDir,'多AI协作平台'),'1.7.30')
+  const zipFile=path2.join(sim,'rel.zip')
+  try{execFileSync('zip',['-qr',zipFile,'多AI协作平台'],{cwd:srcDir})}catch{}
+  if(fs2.existsSync(zipFile)){
+   const outDir=path2.join(sim,'解压 出');await up.extractZip(zipFile,outDir,{})
+   assert.equal(JSON.parse(fs2.readFileSync(path2.join(outDir,'多AI协作平台','resources','app','package.json'),'utf8')).version,'1.7.30','native unzip chinese names')
+  }
+ }finally{fs2.rmSync(sim,{recursive:true,force:true})}
+ // 断点续传:服务器先断一次,重试带 Range 续完
+ const payload2=Buffer.alloc(120000,9);let hits=0
+ const server2=http.createServer((req,res)=>{
+  hits++
+  const range=req.headers.range
+  if(hits===1){res.writeHead(200,{'Content-Length':payload2.length})
+   res.write(payload2.subarray(0,50000));return setTimeout(()=>res.destroy(),30)}
+  if(range){const from=Number(range.match(/bytes=(\d+)-/)[1])
+   res.writeHead(206,{'Content-Length':payload2.length-from,
+    'Content-Range':'bytes '+from+'-'+(payload2.length-1)+'/'+payload2.length})
+   return res.end(payload2.subarray(from))}
+  res.writeHead(200,{'Content-Length':payload2.length});res.end(payload2)
+ })
+ await new Promise(r=>server2.listen(0,'127.0.0.1',r))
+ const tmp2=fs2.mkdtempSync(path2.join(os.tmpdir(),'upd-resume-'))
+ try{
+  const done2=await up.downloadToFile('http://127.0.0.1:'+server2.address().port+'/f.zip',
+   path2.join(tmp2,'f.zip'),{total:payload2.length,proxy:null})
+  assert.equal(done2.received,payload2.length,'resume completes')
+  assert.ok(hits>=2,'retried after drop')
+  assert.equal(await up.hashFile(path2.join(tmp2,'f.zip')),
+   crypto.createHash('sha256').update(payload2).digest('hex'))
+ }finally{server2.close();fs2.rmSync(tmp2,{recursive:true,force:true})}
+ n++;console.log('PASS update native helper/no-PS/chinese-space path/rollback/copy/resume/preflight')
  // 悬浮窗四角定位:默认左下、记忆位置不被覆盖、工作区钳制(任务栏避让)
  const area={x:1920,y:0,width:1920,height:1040}
  assert.deepEqual(policy.normalizeFloatBounds({width:520},area,'top-left'),
@@ -1458,6 +1547,20 @@ async function updateJobTests(){
   'relay panel float corner setting')
  assert.ok(wb.includes('ui.settings.floatCorner'),'float creation uses corner setting')
  n++;console.log('PASS V1.7.27 float corner default bottom-left/four corners/remembered preserved')
+ // V1.7.29:无备注名,名称是 Muse 名字(非账号名/邮箱前缀),刷新同步,登出清旧资料
+ const ws29=fs2.readFileSync(path2.join(__dirname,'workspace.js'),'utf8')
+ const wb29=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ const rd29=fs2.readFileSync(path2.join(__dirname,'reader.cjs'),'utf8')
+ assert.ok(!ws29.includes('nameEdit')&&!ws29.includes("call('rename'")&&!settings.includes('备注名'),'no remark UI')
+ assert.ok(wb29.includes('function displayName(m)')&&ws29.includes('q(id).displayName'),'single displayName source')
+ assert.ok(!wb29.includes("case 'rename'")&&!wb29.includes('m.alias'),'no rename op/alias label')
+ assert.ok(wb29.includes("fields.state==='需登录'")&&wb29.includes('delete q.name'),'logout clears stale name')
+ assert.ok(rd29.includes('[data-testid="muse-name"]'),'muse name selector')
+  assert.ok(!rd29.includes("const name=email?'':raw")&&!rd29.includes('return {name:label'),'account name/handle never used as display name')
+  assert.ok(wb29.includes("q.nameSource='muse'")&&wb29.includes('function museNameOf'),'displayName only from muse name source')
+  assert.ok(wb29.includes("'Muse'+String")&&!wb29.includes('Muse名字获取中')&&!wb29.includes('账号名获取中'),'placeholder is muse name, not account name')
+ assert.ok(rd29.includes('已连接|未连接|Connected'),'name anchored at avatar connected status')
+  n++;console.log('PASS V1.7.29 no remark name/muse name on refresh/logout clears')
 
 }
 

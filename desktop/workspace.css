@@ -355,13 +355,7 @@ dialog.settingsWide{width:min(880px,95vw)}
 
 #appVersion{position:fixed;left:0;right:0;bottom:6px;text-align:center;font-size:11px;color:var(--muted,#8a8f98);opacity:.75;pointer-events:none;z-index:5;font-variant-numeric:tabular-nums}
 
-/* 备注名铅笔编辑:悬浮用户名区才显示,编辑中常显对勾 */
-.nameLine .nameEdit{width:26px;height:26px;min-height:26px;padding:0;border-radius:8px;color:var(--muted);
  opacity:0;transition:opacity .15s ease,background-color .15s ease,color .15s ease}
-.nameLine:hover .nameEdit,.nameLine:focus-within .nameEdit,.nameLine .nameEdit.editing{opacity:1}
-.nameLine .nameEdit:hover{color:var(--accent);background:var(--tint)}
-.nameLine .nameEdit.editing{color:#fff;background:var(--button)}
-.nameLine .nameInput{flex:1;min-width:0;height:30px;margin:0;padding:0 10px;font-size:15px;font-weight:600;
  background:var(--sheet);border:1px solid var(--accent);border-radius:9px;outline:none;
  box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 
@@ -431,14 +425,9 @@ main:has(#settingsPage:not([hidden])){overflow:hidden}
 #settingsPage .settingsNavItem .settingsNavLabel{font-size:14px;line-height:1.35}
 #settingsPage .settingsContent{height:100%;max-height:none;overflow-y:auto;align-self:stretch}
 #settingsPage .settingsBack{margin-top:auto;flex:none}
-/* 备注名编辑:铅笔与名称垂直居中;输入框去掉外扩光晕,避免浅蓝边角外露 */
 .nameLine{align-items:center;min-height:30px}
 .nameLine h2{line-height:1.3;display:flex;align-items:center}
-.nameLine .nameEdit{align-self:center;display:inline-flex;align-items:center;justify-content:center;
  width:28px;height:28px;min-height:28px;flex:none}
-.nameLine .nameEdit svg{display:block}
-.nameLine .nameInput{align-self:center;height:32px;box-shadow:none;outline:none}
-.nameLine .nameInput:focus{box-shadow:none;outline:none;border-color:var(--accent)}
 
 /* ===== V1.7.17:空状态行与正常单行同高、文字垂直居中;通用页下拉加宽 =====
    vaultRow 高 = 上下 padding 12+12 + 按钮 32 = 56;空状态 small 原为行内元素,
