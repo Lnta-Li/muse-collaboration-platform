@@ -1,0 +1,51 @@
+'use strict'
+// 通用设置与全局文件白名单的纯逻辑(无 Electron 依赖,可单测)。
+// 持久化仍走 workbench 的 ui-state.json;这里只做校验/归一/迁移合并,
+// 保证默认值只在首次创建时生效,用户手动选择不被覆盖。
+const THEMES=['light','dark','system']
+const CLOSE_ACTIONS=['tray','quit']
+// 默认值保持旧行为:外观跟随系统(旧版即如此)、关闭按钮直接退出(旧版即如此)、开机不自启。
+const GENERAL_DEFAULTS=Object.freeze({theme:'system',closeAction:'quit',autoLaunch:false})
+function normalizeGeneral(input){
+  const s=input&&typeof input==='object'&&!Array.isArray(input)?input:{}
+  return {
+    theme:THEMES.includes(s.theme)?s.theme:GENERAL_DEFAULTS.theme,
+    closeAction:CLOSE_ACTIONS.includes(s.closeAction)?s.closeAction:GENERAL_DEFAULTS.closeAction,
+    autoLaunch:typeof s.autoLaunch==='boolean'?s.autoLaunch:GENERAL_DEFAULTS.autoLaunch
+  }
+}
+function setGeneral(current,key,value){
+  const next=normalizeGeneral(current)
+  if(key==='theme'&&THEMES.includes(value))next.theme=value
+  else if(key==='closeAction'&&CLOSE_ACTIONS.includes(value))next.closeAction=value
+  else if(key==='autoLaunch'&&typeof value==='boolean')next.autoLaunch=value
+  else throw Error('Invalid general setting')
+  return next
+}
+// 全局白名单:去空白、按 Windows 路径大小写不敏感去重(保留首次出现写法)、限长。
+function cleanWhitelist(list){
+  if(!Array.isArray(list))return []
+  const seen=new Set(),out=[]
+  for(const item of list){
+    if(typeof item!=='string')continue
+    const dir=item.trim()
+    if(!dir||dir.length>1024)continue
+    const key=dir.replace(/[\\/]+$/,'').toLowerCase()
+    if(seen.has(key))continue
+    seen.add(key);out.push(dir)
+    if(out.length>=200)break
+  }
+  return out
+}
+// 旧版每成员白名单迁移:全部成员条目并集+去重。
+function unionWhitelist(lists){
+  return cleanWhitelist((Array.isArray(lists)?lists:[]).flatMap(l=>Array.isArray(l)?l:[]))
+}
+// 右键菜单窗口高度:必须与 menu.html 的盒模型逐项对齐,否则内容溢出出滚动条。
+// body 上下 margin 12+26=38,main 上下 padding 6+6=12、上下 border 1+1=2,
+// 每项按钮 35,分隔线 hr 1+上下 margin 5+5=11。合计 chrome=52。
+const MENU_CHROME=38+12+2
+function menuWindowHeight(items){
+  return MENU_CHROME+(Array.isArray(items)?items:[]).reduce((n,i)=>n+(i&&i.type==='separator'?11:35),0)
+}
+module.exports={THEMES,CLOSE_ACTIONS,GENERAL_DEFAULTS,normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist,MENU_CHROME,menuWindowHeight}

@@ -9,7 +9,8 @@ const icons={
  refresh:'M20 10a8 8 0 1 0-1 6 M20 4v6h-6',
  edit:'M15 5l4 4M4 20l5-1L21 7l-4-4L5 15Z',
  arrow:'M4 12h15m-6-6 6 6-6 6',
- close:'M6 6l12 12M18 6 6 18'
+ close:'M6 6l12 12M18 6 6 18',
+ check:'M4 12.5 9.5 18 20 6.5'
 }
 
 let model,selected,mode=false,busy=false,timer,lastUi=''
@@ -167,6 +168,7 @@ nextMatch.onclick=()=>findPage(true)
 stopFind.onclick=()=>findPage(false,true,true)
 async function show(id,auth){
  findBox.hidden=true;query.value='';match.textContent=''
+ const sp=$('#settingsPage');if(sp)sp.hidden=true;const cs=$('main section');if(cs)cs.hidden=false
  unread.delete(id)
  await call(auth?'signin':'select',{id,...auth})
  selected=id;opened.add(id);mode=false;$('main').hidden=true;drawTabs()
@@ -174,6 +176,7 @@ async function show(id,auth){
 }
 async function center(){
  findBox.hidden=true;query.value='';match.textContent=''
+ const sp=$('#settingsPage');if(sp)sp.hidden=true;const cs=$('main section');if(cs)cs.hidden=false
  await call('center')
  mode=true;$('main').hidden=false;drawTabs();render()
 }
@@ -235,6 +238,39 @@ function buildCard(id){
  art.oncontextmenu=e=>{e.preventDefault();call('memberMenu',{id}).catch(()=>{})}
  const pic=node(head,'div','','avatar'),text=node(head,'div','','idtext')
  const line=node(text,'div','','nameLine'),title=node(line,'h2')
+ // 备注名编辑:悬浮用户名区显示铅笔,点击变对勾+输入框,点对勾保存(卡片不再有设置入口)。
+ const nameInput=node(line,'input','','nameInput');nameInput.hidden=true;nameInput.maxLength=48
+ nameInput.setAttribute('aria-label','备注名')
+ let editingName=false
+ const nameBtn=node(line,'button','','nameEdit');nameBtn.type='button'
+ const paintNameBtn=()=>{nameBtn.replaceChildren();icon(nameBtn,editingName?'check':'edit',14)
+   nameBtn.title=editingName?'保存备注名':'修改备注名';nameBtn.setAttribute('aria-label',nameBtn.title)
+   nameBtn.classList.toggle('editing',editingName)}
+ paintNameBtn()
+ nameBtn.onclick=()=>run(async()=>{
+   if(!editingName){
+     editingName=true;title.hidden=true;nameInput.hidden=false
+     nameInput.value=defaultAlias(member(id).alias)?'':member(id).alias
+     nameInput.placeholder='默认：'+name(id);paintNameBtn();nameInput.focus();nameInput.select();return
+   }
+   const alias=nameInput.value.trim()||(member(id).main?'主 Muse':'待登录账号')
+   await call('rename',{id,alias})
+   editingName=false;title.hidden=false;nameInput.hidden=true;paintNameBtn();await reloadModel()
+ })
+ const cancelNameEdit=()=>{editingName=false;title.hidden=false;nameInput.hidden=true;paintNameBtn()}
+ // 失焦/点击输入框以外区域默认取消编辑(不保存);只有点对勾(或回车)才保存。
+ // 点对勾时 mousedown 先于 blur 触发,用标记区分,避免保存被误判为取消。
+ let nameBtnPressed=false
+ nameBtn.addEventListener('mousedown',()=>{if(editingName)nameBtnPressed=true})
+ nameInput.addEventListener('blur',()=>{
+   if(!editingName)return
+   if(nameBtnPressed){nameBtnPressed=false;return}
+   cancelNameEdit()
+ })
+ nameInput.onkeydown=e=>{
+   if(e.key==='Enter'){e.preventDefault();nameBtn.click()}
+   if(e.key==='Escape')cancelNameEdit()
+ }
  if(member(id).main)node(line,'span','主账号','primaryLabel')
  const subtitle=node(text,'small'),badge=node(head,'span','','badge')
  const metrics=node(art,'div','','metrics')
@@ -242,7 +278,6 @@ function buildCard(id){
  const meta=node(art,'div','','meta')
  const refresh=btn(meta,'刷新额度',()=>call('refresh',{id}),'refresh')
  const time=node(meta,'span')
- btn(meta,'账号设置',()=>editAccount(id),'settings')
  btn(meta,'打开',()=>show(id)).className='open'
  return {art,paint(){
    const s=q(id),v=s.video||{},now=Date.now()
@@ -306,7 +341,6 @@ function render(changed){
  $('#total').textContent=list().length
  $('#sync').textContent=loading.size?'正在刷新 '+loading.size+' 个账号':''
  $('#create').disabled=list().length>=10
- $('#restore').hidden=!model.members.some(m=>m.hidden)
  for(const [id,c] of cards)if(!member(id)||member(id).hidden){c.art.remove();cards.delete(id)}
  for(const m of list()){
    if(!cards.has(m.id))cards.set(m.id,buildCard(m.id))
@@ -346,7 +380,7 @@ function trigger(k){
      const r=btnEl.getBoundingClientRect()
      return call('downloadPanel',{id:selected,anchor:r.width?{right:r.right,bottom:r.bottom}:null})
    }
-   if(k==='downloadSettings'){await prepareDialog();return openSettings('download')}
+   if(k==='downloadSettings'){if(!mode)await center();return openSettings('download')}
    if(k==='add'||k==='settings'){if(!mode)await center();return k==='add'?addAccount():settings()}
    const ids=[...opened]
    await show(ids[(ids.indexOf(selected)+(k==='next'?1:-1)+ids.length)%ids.length])
@@ -374,8 +408,20 @@ function processActions(){
  })
 }
 $('dialog').addEventListener('close',()=>setTimeout(processActions,0))
+function applyThemeAttr(t){if(t==='light'||t==='dark')document.documentElement.dataset.theme=t;else if(t==='system')delete document.documentElement.dataset.theme}
+// 更新蓝点:设置按钮 + 设置内「关于」;点开关于/检查更新后主进程消点并推送
+function paintUpdateDots(){
+ const dot=!!(window.__updateState&&window.__updateState.dot)
+ const sb=$('#settings')
+ if(sb){let d=sb.querySelector('.updateDot')
+  if(!d){d=document.createElement('span');d.className='updateDot';sb.append(d)}
+  d.hidden=!dot;sb.classList.toggle('hasUpdateDot',dot)}
+ for(const d of document.querySelectorAll('.settingsNavItem .updateDot'))d.hidden=!dot
+}
 desk.status((id,data)=>{
+ if(data.theme)applyThemeAttr(data.theme)
  if(data.appVersion){$('#appVersion').textContent='V'+String(data.appVersion).replace(/^V/,'');return}
+ if(data.update){window.__updateState=data.update;paintUpdateDots();return}
  if(!model)return
  if(data.find&&id===selected&&!mode){findBox.hidden=false;query.focus();query.select();return}
  if(data.found&&id===selected){match.textContent=data.found.count?data.found.current+'/'+data.found.count:'无结果';return}
@@ -411,13 +457,13 @@ for(const name of ['downloads','downloadBadge'])icon($('#'+name),'download',18)
 $('#downloadBadge').onclick=()=>trigger('downloads')
 for(const k of ['center','reload','add','settings','downloads'])$('#'+k).onclick=()=>trigger(k)
 $('#create').onclick=()=>run(addDirect)
-$('#restore').onclick=()=>run(restore)
 icon($('#reload'),'refresh');icon($('#add'),'plus',19);icon($('#create'),'plus');icon($('#settings'),'settings',18)
 document.addEventListener('keydown',e=>{
  if($('dialog').open||!mode)return
  if(e.ctrlKey&&e.code==='KeyF'){e.preventDefault();$('#filter').focus();$('#filter').select()}
  if(e.key==='Escape'){
-   if($('#filter').value||scope!=='all'){$('#filter').value='';filters[0].click();e.preventDefault()}
+   if(!$('#settingsPage').hidden){closeSettings();e.preventDefault()}
+   else if($('#filter').value||scope!=='all'){$('#filter').value='';filters[0].click();e.preventDefault()}
    else trigger('center')
  }
 })
@@ -427,7 +473,7 @@ run(async()=>{
  model=await call('accounts')
  try{const ds=await call('downloads');if(typeof paintDownloads==='function')paintDownloads(ds)}catch{}
  const saved=model.ui||{}
- applySize(saved.cardSize)
+ applySize(saved.cardSize);applyThemeAttr(saved.theme)
  const restored=(saved.opened||[]).filter(id=>member(id)&&!member(id).hidden)
  if(restored.length){
    for(const id of restored.includes(mainId())?restored:[mainId(),...restored])opened.add(id)

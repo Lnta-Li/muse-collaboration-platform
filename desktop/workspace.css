@@ -57,10 +57,10 @@ section{width:min(1540px,94%);margin:28px auto 24px}
 #empty{text-align:center;padding:68px 0;color:var(--muted)}
 #filter{margin:0;width:clamp(108px,17vw,232px);min-width:80px;padding:7px 13px;border-radius:12px;font-size:13px}
 #filter:focus{border-color:var(--accent)}
-#downloads.ongoing,#downloadBadge.ongoing,#downloadBadge.unseen{color:var(--accent)}
+#downloads.ongoing,#downloads.unseen,#downloadBadge.ongoing,#downloadBadge.unseen{color:var(--accent)}
 #downloadBadge{position:relative}
 #downloadBadge.ongoing{background:var(--tint)}
-#downloadBadge.unseen::after{content:'';position:absolute;right:5px;top:5px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bar)}
+#downloadBadge.unseen::after,#downloads.unseen::after{content:'';position:absolute;right:5px;top:5px;width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--bar)}
 h1{font-size:30px;margin:0;letter-spacing:-.6px}
 #total{padding:2px 9px;border-radius:20px;font-size:13px;font-weight:600;background:var(--hover);color:var(--muted)}
 #sync{margin-left:auto;color:var(--muted);font-size:13px}
@@ -149,32 +149,32 @@ dialog .actions button{border-radius:24px;min-width:80px}
 label{display:block;margin-top:16px}
 input,select{display:block;background:var(--sheet);width:100%;border:1px solid var(--border);padding:9px;margin-top:6px}
 .actions{justify-content:end;margin-top:16px;position:sticky;background:var(--sheet);bottom:-24px;padding:10px 0}
-#fields .preference{background:var(--tint);padding:9px 15px;width:100%;border-radius:10px}
+:is(#fields,#settingsPage) .preference{background:var(--tint);padding:9px 15px;width:100%;border-radius:10px}
 .directory{margin-top:14px;padding:12px 16px;border-radius:14px;background:var(--paper);overflow-wrap:anywhere}
 .directory b{display:block;margin-top:3px;font-weight:500}
-#fields .directory button{margin:6px 12px 0 0;padding:0}
+:is(#fields,#settingsPage) .directory button{margin:6px 12px 0 0;padding:0}
 .fileItem{display:flex;align-items:center;gap:8px;border-top:1px solid var(--border);padding:10px 0}
 .fileText{min-width:0;flex:1}
 .fileText b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .fileText progress{width:100%;height:6px;accent-color:var(--accent)}
-#fields .fileActions button{margin:0;font-size:13px}
+:is(#fields,#settingsPage) .fileActions button{margin:0;font-size:13px}
 #folder{user-select:text}
-#fields small{display:block;margin-top:6px}
-#fields button{padding:4px 10px;color:var(--warn);margin-top:12px}
+:is(#fields,#settingsPage) small{display:block;margin-top:6px}
+:is(#fields,#settingsPage) button{padding:4px 10px;color:var(--warn);margin-top:12px}
 #notice:not(:empty){position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#22253a;color:white;padding:12px 20px;border-radius:10px}
 [hidden]{display:none!important}
 @media(max-width:980px){section{width:95%}article{padding:16px}#grid{gap:12px}.tab{flex-basis:148px}nav{scroll-padding-left:154px}}
 @media(max-width:730px){section{width:90%;margin:18px auto}.heading{gap:4px}#sync{font-size:12px}.heading button{padding:7px 10px}}
 
-#fields button{color:var(--accent);font-weight:550}
-#fields button.danger{color:var(--warn)}
-#fields .vaultRow{display:flex;align-items:center;gap:3px;border-top:1px solid var(--border);padding:8px 0}
-#fields .vaultRow b{flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
-#fields .vaultRow button{padding:4px;margin:0;font-size:13px}
+:is(#fields,#settingsPage) button{color:var(--accent);font-weight:550}
+:is(#fields,#settingsPage) button.danger{color:var(--warn)}
+:is(#fields,#settingsPage) .vaultRow{display:flex;align-items:center;gap:3px;border-top:1px solid var(--border);padding:8px 0}
+:is(#fields,#settingsPage) .vaultRow b{flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+:is(#fields,#settingsPage) .vaultRow button{padding:4px;margin:0;font-size:13px}
 .avatar{font-style:normal}
 .avatar:not(:has(img)){background:light-dark(hsl(var(--tone,220) 48% 94%),hsl(var(--tone,220) 35% 23%));color:light-dark(hsl(var(--tone,220) 33% 38%),hsl(var(--tone,220) 85% 81%))}
-#fields p{margin:10px 0 0}
-#fields small{overflow-wrap:anywhere}
+:is(#fields,#settingsPage) p{margin:10px 0 0}
+:is(#fields,#settingsPage) small{overflow-wrap:anywhere}
 @media(max-width:730px){#sync{display:none}.heading{flex-wrap:wrap}#filter{margin-left:auto}.heading h1{font-size:19px}.heading button{font-size:13px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 
@@ -183,31 +183,31 @@ input,select{display:block;background:var(--sheet);width:100%;border:1px solid v
 .tab .badge[hidden]{display:none}
 
 .settingsTabs{display:flex;gap:4px;margin:16px 0 10px;padding:4px;border-radius:12px;background:var(--paper)}
-#fields .settingsTabs button{border-radius:10px;min-height:35px;margin:0;flex:1;color:var(--muted)}
-#fields .settingsTabs button[aria-pressed=true]{background:var(--sheet);color:var(--text);box-shadow:var(--shadow)}
-#fields[data-section] .permTitle,
-#fields[data-section=vault] .permissionsStart~:not(.settingsEnd):not(.settingsEnd~*):not(#formError),
-#fields[data-section=permissions] .vaultRow,
-#fields[data-section=permissions] .settingsEnd{display:none}
-#fields .permTitle{margin:20px 0 2px;font-size:15px}
-#fields .permRow{display:flex;align-items:center;gap:12px;border-top:1px solid var(--border);padding:9px 0}
-#fields .permText{flex:1;min-width:0}
-#fields .permText b{display:block;font-size:14px}
-#fields .permText small{margin-top:0}
-#fields input.permToggle{appearance:none;-webkit-appearance:none;width:44px;height:25px;flex:none;margin:0;padding:0;border:none;border-radius:13px;background:var(--track);position:relative;cursor:pointer;transition:background .18s}
-#fields input.permToggle::after{content:'';position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0003;transition:left .18s}
-#fields input.permToggle:checked{background:var(--button)}
-#fields input.permToggle:checked::after{left:22px}
+:is(#fields,#settingsPage) .settingsTabs button{border-radius:10px;min-height:35px;margin:0;flex:1;color:var(--muted)}
+:is(#fields,#settingsPage) .settingsTabs button[aria-pressed=true]{background:var(--sheet);color:var(--text);box-shadow:var(--shadow)}
+:is(#fields,#settingsPage)[data-section] .permTitle,
+:is(#fields,#settingsPage)[data-section=vault] .permissionsStart~:not(.settingsEnd):not(.settingsEnd~*):not(#formError),
+:is(#fields,#settingsPage)[data-section=permissions] .vaultRow,
+:is(#fields,#settingsPage)[data-section=permissions] .settingsEnd{display:none}
+:is(#fields,#settingsPage) .permTitle{margin:20px 0 2px;font-size:15px}
+:is(#fields,#settingsPage) .permRow{display:flex;align-items:center;gap:12px;border-top:1px solid var(--border);padding:9px 0}
+:is(#fields,#settingsPage) .permText{flex:1;min-width:0}
+:is(#fields,#settingsPage) .permText b{display:block;font-size:14px}
+:is(#fields,#settingsPage) .permText small{margin-top:0}
+:is(#fields,#settingsPage) input.permToggle{appearance:none;-webkit-appearance:none;width:44px;height:25px;flex:none;margin:0;padding:0;border:none;border-radius:13px;background:var(--track);position:relative;cursor:pointer;transition:background .18s}
+:is(#fields,#settingsPage) input.permToggle::after{content:'';position:absolute;top:3px;left:3px;width:19px;height:19px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0003;transition:left .18s}
+:is(#fields,#settingsPage) input.permToggle:checked{background:var(--button)}
+:is(#fields,#settingsPage) input.permToggle:checked::after{left:22px}
 
 /* 弹窗右上角圆形关闭 + 设置二级入口 + 配置口令 */
 dialog{overflow:auto}
 .dialogClose{position:sticky;top:0;float:right;margin:-8px -8px 0 12px;width:32px;height:32px;padding:0;border-radius:50%;display:grid;place-items:center;font-size:19px;line-height:1;color:var(--muted);background:var(--paper);z-index:2}
 .dialogClose:hover{color:var(--text);background:var(--tint)}
-#fields h2{padding-right:40px}
-#fields .preference{display:flex;align-items:center;justify-content:space-between;text-align:left;color:var(--text)}
-#fields .preference::after{content:'›';color:var(--muted);font-size:18px;line-height:1}
-#fields .copyPhrase{width:100%;padding:10px 15px;border-radius:10px;background:var(--button);color:#fff;font-weight:600}
-#fields .copyPhrase:hover{filter:brightness(1.06)}
+:is(#fields,#settingsPage) h2{padding-right:40px}
+:is(#fields,#settingsPage) .preference{display:flex;align-items:center;justify-content:space-between;text-align:left;color:var(--text)}
+:is(#fields,#settingsPage) .preference::after{content:'›';color:var(--muted);font-size:18px;line-height:1}
+:is(#fields,#settingsPage) .copyPhrase{width:100%;padding:10px 15px;border-radius:10px;background:var(--button);color:#fff;font-weight:600}
+:is(#fields,#settingsPage) .copyPhrase:hover{filter:brightness(1.06)}
 
 /* ===== 设置与弹窗设计系统(2026-12-28 规整) =====
    间距 4/8 阶梯;字号三级:标题 17/600、分组 13/600、正文 14、说明 12.5;
@@ -228,7 +228,7 @@ dialog::backdrop{background:#15162847;backdrop-filter:blur(8px) saturate(1.4)}
 @media(prefers-reduced-motion:reduce){
  dialog[open]{animation:backdropIn .15s ease}
 }
-#fields h2,.paneHead h2{font-size:17px;font-weight:650;line-height:1.35;letter-spacing:-.01em;padding-right:40px}
+:is(#fields,#settingsPage) h2,.paneHead h2{font-size:17px;font-weight:650;line-height:1.35;letter-spacing:-.01em;padding-right:40px}
 .popupHelp{margin:6px 0 0;color:var(--muted);font-size:13px;line-height:1.6}
 .paneHead{margin-bottom:20px}
 .paneHead h2{padding-right:0}
@@ -239,7 +239,7 @@ dialog::backdrop{background:#15162847;backdrop-filter:blur(8px) saturate(1.4)}
  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 55%,transparent)}
 .group:empty{padding:12px 16px}
 .emptyNote{display:block;margin-top:12px;color:var(--muted);font-size:12.5px;line-height:1.55}
-#fields small{line-height:1.55}
+:is(#fields,#settingsPage) small{line-height:1.55}
 .fieldLabel{display:block;margin:14px 0 0;font-size:13px;font-weight:550}
 .group .fieldLabel:first-child{margin-top:10px}
 .group .fieldLabel:last-child{margin-bottom:12px}
@@ -251,19 +251,19 @@ dialog :is(input,select):not([type=checkbox]):focus{
  outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 dialog input::placeholder{color:color-mix(in srgb,var(--muted) 75%,transparent)}
 /* 按钮:次级=淡蓝底蓝字,主按钮=蓝底白字,危险=淡橙底橙字;行内小按钮同语言缩小 */
-#fields button{margin:0;padding:0 14px;min-height:36px;border-radius:10px;
+:is(#fields,#settingsPage) button{margin:0;padding:0 14px;min-height:36px;border-radius:10px;
  background:var(--tint);color:var(--accent);font-size:13.5px;font-weight:600;
  transition:background-color .15s ease,color .15s ease,transform .12s var(--ease-out),filter .15s ease}
-#fields button:active:not(:disabled){transform:scale(.97)}
-#fields button.primaryBtn,#fields button.copyPhrase{background:var(--button);color:#fff}
-#fields button.danger{background:color-mix(in srgb,var(--warn) 12%,transparent);color:var(--warn)}
+:is(#fields,#settingsPage) button:active:not(:disabled){transform:scale(.97)}
+:is(#fields,#settingsPage) button.primaryBtn,:is(#fields,#settingsPage) button.copyPhrase{background:var(--button);color:#fff}
+:is(#fields,#settingsPage) button.danger{background:color-mix(in srgb,var(--warn) 12%,transparent);color:var(--warn)}
 @media(hover:hover) and (pointer:fine){
- #fields button:hover:not(:disabled){filter:brightness(.97)}
- #fields button.primaryBtn:hover,#fields button.copyPhrase:hover{filter:brightness(1.07)}
+ :is(#fields,#settingsPage) button:hover:not(:disabled){filter:brightness(.97)}
+ :is(#fields,#settingsPage) button.primaryBtn:hover,:is(#fields,#settingsPage) button.copyPhrase:hover{filter:brightness(1.07)}
 }
 .btnRow{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 12px}
-#fields>.btnRow{margin:16px 0 0}
-#fields>button{margin:12px 8px 0 0}
+:is(#fields,#settingsPage)>.btnRow{margin:16px 0 0}
+:is(#fields,#settingsPage)>button{margin:12px 8px 0 0}
 .actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px;position:sticky;
  bottom:-24px;padding:12px 0;background:var(--sheet)}
 .actions button{min-height:38px;padding:0 20px;border-radius:11px;font-size:14px;font-weight:600;
@@ -282,24 +282,24 @@ dialog input::placeholder{color:color-mix(in srgb,var(--muted) 75%,transparent)}
 .dialogClose:active{transform:scale(.94)}
 @media(hover:hover) and (pointer:fine){.dialogClose:hover{color:var(--text);background:var(--tint)}}
 /* 行:左文字右控件,统一行高与发丝线 */
-#fields .permRow,#fields .vaultRow,#fields .tokenRow{
+:is(#fields,#settingsPage) .permRow,:is(#fields,#settingsPage) .vaultRow,:is(#fields,#settingsPage) .tokenRow{
  display:flex;align-items:center;gap:12px;padding:12px 0;
  border-top:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
-#fields .permRow:first-child,#fields .vaultRow:first-child,#fields .tokenRow:first-child{border-top:none}
-#fields .permText{flex:1;min-width:0}
-#fields .permText b{display:block;font-size:14px;font-weight:550}
-#fields .permText small{display:block;margin-top:2px;color:var(--muted);font-size:12.5px}
-#fields .vaultRow b{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
+:is(#fields,#settingsPage) .permRow:first-child,:is(#fields,#settingsPage) .vaultRow:first-child,:is(#fields,#settingsPage) .tokenRow:first-child{border-top:none}
+:is(#fields,#settingsPage) .permText{flex:1;min-width:0}
+:is(#fields,#settingsPage) .permText b{display:block;font-size:14px;font-weight:550}
+:is(#fields,#settingsPage) .permText small{display:block;margin-top:2px;color:var(--muted);font-size:12.5px}
+:is(#fields,#settingsPage) .vaultRow b{flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;
  font-size:13.5px;font-weight:550}
-#fields .vaultRow button,#fields .tokenBtns button{min-height:32px;padding:0 12px;font-size:13px;border-radius:9px}
-#fields input.permToggle{appearance:none;-webkit-appearance:none;width:44px;height:26px;flex:none;
+:is(#fields,#settingsPage) .vaultRow button,:is(#fields,#settingsPage) .tokenBtns button{min-height:32px;padding:0 12px;font-size:13px;border-radius:9px}
+:is(#fields,#settingsPage) input.permToggle{appearance:none;-webkit-appearance:none;width:44px;height:26px;flex:none;
  margin:0;padding:0;border:none;border-radius:13px;background:var(--track);position:relative;cursor:pointer;
  transition:background-color .18s ease}
-#fields input.permToggle::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;
+:is(#fields,#settingsPage) input.permToggle::after{content:'';position:absolute;top:3px;left:3px;width:20px;height:20px;
  border-radius:50%;background:#fff;box-shadow:0 1px 3px #0003;
  transition:transform .18s var(--ease-out)}
-#fields input.permToggle:checked{background:var(--button)}
-#fields input.permToggle:checked::after{left:3px;transform:translateX(18px)}
+:is(#fields,#settingsPage) input.permToggle:checked{background:var(--button)}
+:is(#fields,#settingsPage) input.permToggle:checked::after{left:3px;transform:translateX(18px)}
 /* 中继状态与令牌行 */
 .relayStatus{margin:10px 0 2px;font-size:13.5px;font-weight:550;display:flex;align-items:center;gap:8px}
 .relayStatus::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
@@ -316,26 +316,26 @@ dialog input::placeholder{color:color-mix(in srgb,var(--muted) 75%,transparent)}
  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 55%,transparent);overflow-wrap:anywhere}
 .directory small{display:block;color:var(--muted);font-size:12.5px}
 .directory b{display:block;margin-top:4px;font-weight:550;font-size:13.5px}
-#fields .directory button{margin:12px 8px 2px 0;padding:0 14px}
+:is(#fields,#settingsPage) .directory button{margin:12px 8px 2px 0;padding:0 14px}
 .fileItem{display:flex;align-items:center;gap:12px;padding:12px 0;
  border-top:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
 .fileItem:first-child{border-top:none}
-#fields .fileActions button{min-height:32px;padding:0 12px;font-size:13px}
+:is(#fields,#settingsPage) .fileActions button{min-height:32px;padding:0 12px;font-size:13px}
 /* 设置大窗口:左列表右内容 */
 dialog.settingsWide{width:min(880px,95vw)}
 .settingsLayout{display:grid;grid-template-columns:208px minmax(0,1fr);gap:0;margin-top:16px}
 .settingsNav{display:flex;flex-direction:column;align-items:stretch;gap:4px;height:auto;overflow:visible;padding-right:16px;align-self:start;position:sticky;top:0;
  border-right:1px solid color-mix(in srgb,var(--border) 60%,transparent)}
-#fields .settingsNavItem{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:2px;
+:is(#fields,#settingsPage) .settingsNavItem{display:flex;flex-direction:column;align-items:flex-start;justify-content:flex-start;gap:2px;
  flex:none;width:100%;height:auto;min-height:0;padding:10px 12px;border-radius:12px;background:transparent;
  color:var(--text);text-align:left;font-weight:400;white-space:normal}
-#fields .settingsNavItem b{font-size:14px;font-weight:550;line-height:1.35}
-#fields .settingsNavItem small{color:var(--muted);font-size:12px;line-height:1.45}
+:is(#fields,#settingsPage) .settingsNavItem b{font-size:14px;font-weight:550;line-height:1.35}
+:is(#fields,#settingsPage) .settingsNavItem small{color:var(--muted);font-size:12px;line-height:1.45}
 @media(hover:hover) and (pointer:fine){
- #fields .settingsNavItem:hover:not(.selected){background:var(--paper);filter:none}
+ :is(#fields,#settingsPage) .settingsNavItem:hover:not(.selected){background:var(--paper);filter:none}
 }
-#fields .settingsNavItem.selected{background:var(--tint);color:var(--accent)}
-#fields .settingsNavItem.selected small{color:color-mix(in srgb,var(--accent) 72%,var(--muted))}
+:is(#fields,#settingsPage) .settingsNavItem.selected{background:var(--tint);color:var(--accent)}
+:is(#fields,#settingsPage) .settingsNavItem.selected small{color:color-mix(in srgb,var(--accent) 72%,var(--muted))}
 .settingsNavNote{margin-top:auto;padding:16px 12px 4px;color:var(--muted);font-size:12px;line-height:1.55}
 .settingsContent{padding-left:24px;padding-right:4px;min-width:0;
  max-height:calc(90vh - 176px);overflow:auto;scrollbar-gutter:stable}
@@ -354,3 +354,117 @@ dialog.settingsWide{width:min(880px,95vw)}
 }
 
 #appVersion{position:fixed;left:0;right:0;bottom:6px;text-align:center;font-size:11px;color:var(--muted,#8a8f98);opacity:.75;pointer-events:none;z-index:5;font-variant-numeric:tabular-nums}
+
+/* 备注名铅笔编辑:悬浮用户名区才显示,编辑中常显对勾 */
+.nameLine .nameEdit{width:26px;height:26px;min-height:26px;padding:0;border-radius:8px;color:var(--muted);
+ opacity:0;transition:opacity .15s ease,background-color .15s ease,color .15s ease}
+.nameLine:hover .nameEdit,.nameLine:focus-within .nameEdit,.nameLine .nameEdit.editing{opacity:1}
+.nameLine .nameEdit:hover{color:var(--accent);background:var(--tint)}
+.nameLine .nameEdit.editing{color:#fff;background:var(--button)}
+.nameLine .nameInput{flex:1;min-width:0;height:30px;margin:0;padding:0 10px;font-size:15px;font-weight:600;
+ background:var(--sheet);border:1px solid var(--accent);border-radius:9px;outline:none;
+ box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+
+/* ===== 系统设置全屏页(Edge 式布局) ===== */
+main:has(#settingsPage:not([hidden])){overflow:hidden}
+#settingsPage{width:100%;height:100%;margin:0}
+#settingsPage .settingsLayout{display:grid;grid-template-columns:264px minmax(0,1fr);height:100%;margin:0}
+#settingsPage .settingsNav{display:flex;flex-direction:column;gap:2px;padding:26px 14px 18px;
+ border-right:1px solid color-mix(in srgb,var(--border) 65%,transparent);
+ background:color-mix(in srgb,var(--sheet) 55%,transparent);overflow:auto}
+#settingsPage .settingsTitle{font-size:24px;margin:0 10px 16px;letter-spacing:-.4px}
+#settingsPage .settingsSearch{height:36px;margin:0 2px 14px;padding:0 14px;border-radius:18px;
+ background:var(--sheet);border:1px solid color-mix(in srgb,var(--border) 85%,transparent);outline:none}
+#settingsPage .settingsSearch:focus{border-color:var(--accent);
+ box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+#settingsPage .settingsNavItem{display:flex;align-items:center;gap:12px;width:100%;min-height:42px;
+ padding:0 12px;border-radius:10px;background:transparent;color:var(--text);text-align:left;
+ font-size:14px;font-weight:500;white-space:nowrap}
+#settingsPage .settingsNavIcon{display:grid;place-items:center;width:22px;color:var(--muted);flex:none}
+@media(hover:hover) and (pointer:fine){
+ #settingsPage .settingsNavItem:hover:not(.selected){background:var(--hover);filter:none}
+}
+#settingsPage .settingsNavItem.selected{background:var(--tint);color:var(--accent);font-weight:600}
+#settingsPage .settingsNavItem.selected .settingsNavIcon{color:var(--accent)}
+#settingsPage .settingsBack{margin-top:auto;min-height:38px;border-radius:10px;background:var(--paper);
+ color:var(--text);font-weight:600;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 65%,transparent)}
+#settingsPage .settingsContent{overflow:auto;padding:34px 40px 48px;scrollbar-gutter:stable}
+#settingsPage .settingsContent>*{max-width:860px}
+#settingsPage .paneHead h2{font-size:26px;font-weight:650;letter-spacing:-.4px;padding-right:0}
+#settingsPage .paneHead{margin-bottom:24px}
+#settingsPage .group{background:var(--sheet);border-radius:12px;padding:4px 18px;
+ box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 60%,transparent)}
+#settingsPage .groupTitle{font-size:14px;margin-top:28px}
+#settingsPage .permRow{padding:14px 0}
+#settingsPage .rowSelect{width:150px;flex:none;margin:0}
+#settingsPage .memberChips{display:flex;flex-wrap:wrap;gap:8px;padding:12px 0}
+#settingsPage .memberChips button{min-height:34px;padding:0 16px;border-radius:99px;background:var(--paper);
+ color:var(--text);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 65%,transparent)}
+#settingsPage .memberChips button.selected{background:var(--button);color:#fff}
+#settingsPage .inlineEdit{display:flex;gap:8px;flex:none;align-items:center}
+#settingsPage .inlineEdit input{width:200px;margin:0}
+@media(max-width:760px){
+ #settingsPage .settingsLayout{grid-template-columns:190px minmax(0,1fr)}
+ #settingsPage .settingsContent{padding:24px 20px 40px}
+}
+#settingsPage :is(input,select):not([type=checkbox]):not(.settingsSearch){
+ display:block;height:38px;margin-top:6px;padding:0 12px;background:var(--sheet);
+ border:1px solid color-mix(in srgb,var(--border) 85%,transparent);border-radius:10px;
+ font-size:14px;transition:border-color .15s ease,box-shadow .15s ease}
+#settingsPage .fieldLabel input,#settingsPage .fieldLabel select{width:100%}
+#settingsPage :is(input,select):not([type=checkbox]):focus{
+ outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
+#settingsPage .inlineEdit input{margin-top:0}
+.mutedText{color:var(--muted);font-size:13px;white-space:nowrap}
+
+/* ===== V1.7.16 修复:清除旧弹窗规则对全屏设置页的残留覆盖 =====
+   旧 .settingsNavItem{flex-direction:column}、.settingsContent{max-height:90vh-176px}、
+   .settingsNav{align-self:start;position:sticky} 特异性与全屏规则相同/更高且未被重置,
+   导致图标文字上下堆叠、内容区只占约七成高、侧栏不撑满。以下逐项显式重置。 */
+#settingsPage{height:100%}
+#settingsPage .settingsLayout{height:100%;align-items:stretch}
+#settingsPage .settingsNav{align-self:stretch;position:static;height:100%;max-height:none;overflow-y:auto}
+#settingsPage .settingsNavItem{flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;
+ min-height:42px;height:42px;padding:0 12px;white-space:nowrap}
+#settingsPage .settingsNavItem .settingsNavIcon{display:grid;place-items:center;width:20px;height:20px;flex:none}
+#settingsPage .settingsNavItem .settingsNavIcon svg{display:block}
+#settingsPage .settingsNavItem .settingsNavLabel{font-size:14px;line-height:1.35}
+#settingsPage .settingsContent{height:100%;max-height:none;overflow-y:auto;align-self:stretch}
+#settingsPage .settingsBack{margin-top:auto;flex:none}
+/* 备注名编辑:铅笔与名称垂直居中;输入框去掉外扩光晕,避免浅蓝边角外露 */
+.nameLine{align-items:center;min-height:30px}
+.nameLine h2{line-height:1.3;display:flex;align-items:center}
+.nameLine .nameEdit{align-self:center;display:inline-flex;align-items:center;justify-content:center;
+ width:28px;height:28px;min-height:28px;flex:none}
+.nameLine .nameEdit svg{display:block}
+.nameLine .nameInput{align-self:center;height:32px;box-shadow:none;outline:none}
+.nameLine .nameInput:focus{box-shadow:none;outline:none;border-color:var(--accent)}
+
+/* ===== V1.7.17:空状态行与正常单行同高、文字垂直居中;通用页下拉加宽 =====
+   vaultRow 高 = 上下 padding 12+12 + 按钮 32 = 56;空状态 small 原为行内元素,
+   只占一行文字高且贴顶。改为 flex 行同高居中。 */
+:is(#fields,#settingsPage) .group .emptyRow{display:flex;align-items:center;min-height:56px;
+ color:var(--muted);font-size:13px;line-height:1.55}
+#settingsPage .generalSelect{width:190px}
+
+/* 显式主题:data-theme 由主进程设置下发;system 时无属性,走 prefers-color-scheme。 */
+:root[data-theme=light]{color-scheme:light;--paper:#f4f6fa;--sheet:#fff;--bar:#fcfcfc;--text:#191d30;--muted:#626a80;
+ --border:#dfe3ee;--hover:#e8ebf3;--tint:#e6f0fd;--accent:#0568dd;--button:#0568dd;--good:#087759;--warn:#a34e0b;--track:#eaeef2}
+:root[data-theme=dark]{color-scheme:dark;--paper:#101117;--sheet:#1b1d27;--bar:#17171a;--text:#f2f3fa;--muted:#acb4cb;
+ --border:#323747;--hover:#303444;--tint:#1d3352;--accent:#7ab5f5;--button:#0a74e8;--good:#5fd6b4;--warn:#ffb276;--track:#353842}
+
+/* ===== V1.7.18:设置输入框常规字重、统一字体 =====
+   输入框在 .fieldLabel(font-weight:550) 内 font:inherit,继承了标题粗细。
+   设置页全部 input/select/textarea 显式常规字重与统一字号/字体。 */
+#settingsPage :is(input,select,textarea):not([type=checkbox]){
+ font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;
+ font-size:14px;font-weight:400;line-height:1.45}
+#settingsPage .settingsSearch{font-weight:400}
+dialog :is(input,select,textarea):not([type=checkbox]){font-weight:400}
+/* V1.7.18 检查更新:蓝点与更新按钮 */
+#settings{position:relative}
+.updateDot{position:absolute;top:5px;right:5px;width:9px;height:9px;border-radius:50%;background:#2f7cf6;box-shadow:0 0 0 2px var(--sheet,#fff);pointer-events:none;z-index:2}
+.settingsNavItem{position:relative}
+.settingsNavItem .updateDot{position:static;margin-left:auto;flex:none;box-shadow:none}
+#settingsPage .updateBtn{flex:none;margin:0;padding:6px 14px;border:1px solid var(--border);border-radius:8px;background:var(--sheet);color:var(--accent);font-weight:550;cursor:pointer}
+#settingsPage .updateBtn:disabled{opacity:.55;cursor:default}

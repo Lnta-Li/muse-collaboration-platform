@@ -99,6 +99,7 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape')act({op:'close'})
 })
 panel.state(s=>{
+ if(s.theme==='light'||s.theme==='dark')document.documentElement.dataset.theme=s.theme;else if(s.theme==='system')delete document.documentElement.dataset.theme
  const kindChanged=s.kind!==state.kind
  state=s
  if(kindChanged){$('#filter').value=''}

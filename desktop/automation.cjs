@@ -3,7 +3,7 @@
 // 真实输入路径(yo 2026-12-28 约定):元素定位只用于算坐标,点击/输入全部走
 // 真实鼠标键盘事件(CDP Input 通道,isTrusted,不激活窗口抢用户焦点),禁止 DOM 直接赋值/execCommand
 // 指令化完成输入。富文本框先真实点击聚焦,再真实键盘逐字输入或真实粘贴。
-// 文件访问限账号白名单;发布/发送动作默认拦截,停在发布前等确认。
+// 文件访问限全局文件白名单(对所有成员生效);发布/发送动作默认拦截,停在发布前等确认。
 const http=require('node:http'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto')
 const core=require('./automation-core.cjs')
 const {parseScroll,pickCandidate,toViewportPoint,viewportMeta,timeoutBudget,TimeoutError,helpDoc,invalid,ACTIONS,
@@ -30,6 +30,50 @@ async function waitLoad(wc,timeout=20000,ctx){
   await sleep(ctx?Math.min(300,Math.max(0,ctx.deadline-Date.now())):300)
   if(ctx)ctx.check('wait-load')
 }
+// 内容等待:waitLoad 只等 isLoading,SPA 白屏时 loading 已结束但 DOM 近空,
+// 旧逻辑直接报 ok。导航后限量轮询 contentProbe,内容出现立即返回(正常页
+// 只多一次探针),预算内仍空白才判白屏;探针失败/字段不全不判白屏不重载。
+async function waitForContent(wc,ctx,budgetMs){
+  const t0=Date.now();let probe=null,verdict={blank:false,unknown:true},attempts=0
+  const cap=Math.max(0,Math.min(budgetMs,ctx?ctx.deadline-Date.now()-800:budgetMs))
+  while(true){
+    attempts++
+    try{probe=await js(wc,pageScript('contentProbe',{}),ctx,'wait-content',3000)}
+    catch{probe=null;break}
+    verdict=core.judgeBlankPage(probe)
+    if(verdict.unknown||!verdict.blank&&probe.readyState!=='loading')break
+    if(Date.now()-t0>=cap)break
+    await sleep(Math.min(350,Math.max(0,cap-(Date.now()-t0))))}
+  return {blank:!!verdict.blank,unknown:!!verdict.unknown,reason:verdict.reason,
+    waitedMs:Date.now()-t0,attempts,
+    probe:probe?{readyState:probe.readyState,textLength:probe.textLength,
+      elementCount:probe.elementCount,interactiveCount:probe.interactiveCount,
+      mediaCount:probe.mediaCount,url:probe.url,title:probe.title}:null}
+}
+// 导航后内容确认:白屏自动重载一次再等,仍白屏由调用方报 blank_page。
+// 总预算分层在操作预算(50s)与中继(60s)之下:首等 9s + 重载等待 7s。
+async function navContent(wc,ctx,d,url){
+  if(!url||!/^https?:\/\//i.test(String(url))||d.waitContent===false)return null
+  const budget=Number.isFinite(+d.waitContentMs)
+    ?Math.max(100,Math.min(20000,+d.waitContentMs)):9000
+  const first=await waitForContent(wc,ctx,budget)
+  if(!first.blank)return {...first,reloaded:false}
+  if(d.reloadOnBlank===false||typeof wc.reload!=='function')
+    return {...first,reloaded:false}
+  try{wc.reload()}catch{return {...first,reloaded:false}}
+  await waitLoad(wc,15000,ctx)
+  const second=await waitForContent(wc,ctx,Math.min(7000,budget))
+  return {...second,reloaded:true,firstWaitedMs:first.waitedMs,
+    waitedMs:first.waitedMs+second.waitedMs}
+}
+const blankPageResult=(stage,content,meta)=>({ok:false,code:'blank_page',
+  layer:'automation',stage,retryable:true,content,
+  error:'page loaded but stayed blank (white screen): '+(content.reason||'near-empty DOM')
+    +(content.reloaded?', still blank after one automatic reload':''),
+  hint:'retry goto/open once; if it stays blank, open the site homepage first and enter '
+    +'via its in-page entry (e.g. Xiaohongshu creator center via homepage publish entry), '
+    +'or check login/network in the member tab; do not proceed to click/type on a blank page',
+  ...meta})
 // 页面脚本超时保护:单次 executeJavaScript 卡住(如重型站点)不拖满整条指令预算
 async function js(wc,script,ctx,stage,capMs=10000){
   const budget=ctx?Math.min(capMs,Math.max(250,ctx.deadline-Date.now())):capMs
@@ -47,7 +91,13 @@ function pageScript(kind,arg){
    const norm=s=>String(s||'').replace(/\\s+/g,' ').trim().toLowerCase();
    const normalizeText=norm;const SUBMIT_WORDS=${JSON.stringify(core.SUBMIT_WORDS)};
    const scoreSubmitCandidate=${core.scoreSubmitCandidate.toString()};
-   const styleOf=e=>{try{return getComputedStyle(e)}catch{return {}}};
+   const planReveal=${core.planReveal.toString()};
+   const judgeBlankPage=${core.judgeBlankPage.toString()};
+   const isScrollableMetrics=${core.isScrollableMetrics.toString()};
+   const rankScrollableContainers=${core.rankScrollableContainers.toString()};
+   const styleCache=new WeakMap();
+   const styleOf=e=>{try{if(styleCache.has(e))return styleCache.get(e);
+     const st=getComputedStyle(e);styleCache.set(e,st);return st}catch{return {}}};
    const rectOf=e=>{try{return e.getBoundingClientRect()}
      catch{return {x:0,y:0,width:0,height:0,left:0,top:0,right:0,bottom:0}}};
    const visBasic=e=>{try{const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0)return false;
@@ -104,6 +154,172 @@ function pageScript(kind,arg){
        try{inner=top.shadowRoot.elementFromPoint(x,y)}catch{}
        if(!inner||inner===top)break;top=inner}
      return top};
+   const deepQueryAll=(sel,startRoot)=>{
+     const out=[];const seen=new Set();
+     for(const root of allRoots(startRoot||document)){
+       let els=[];try{els=root.querySelectorAll(sel)}catch{}
+       for(const e of els)if(!seen.has(e)){seen.add(e);out.push(e)}}
+     return out};
+   // 元素描述符:给 agent 复用的 selector-ish 标识(id 优先,其次 tag+类名),
+   // 不保证唯一,故同时带 rect/指标;scroll 可直接用其 selector 再定位。
+   const descriptorOf=e=>{try{
+     const cls=String(e.className&&e.className.baseVal!==undefined?e.className.baseVal:(e.className||''))
+       .split(/\\s+/).filter(c=>/^[A-Za-z_][\\w-]*$/.test(c)).slice(0,2);
+     const id=e.id&&/^[A-Za-z][\\w-]*$/.test(e.id)?e.id:'';
+     const selector=id?'#'+id:((e.tagName||'div').toLowerCase()+(cls.length?'.'+cls.join('.'):''));
+     return {tag:e.tagName||'',id:id||undefined,className:cls.join(' ')||undefined,
+       role:roleOf(e)||undefined,selector,
+       descriptor:selector}}catch{return {tag:'',selector:null,descriptor:'unknown'}}};
+   const scrollMetricsOf=e=>{try{const st=styleOf(e);
+     return {scrollTop:e.scrollTop||0,scrollLeft:e.scrollLeft||0,
+       scrollHeight:e.scrollHeight||0,scrollWidth:e.scrollWidth||0,
+       clientHeight:e.clientHeight||0,clientWidth:e.clientWidth||0,
+       overflowY:st.overflowY||'',overflowX:st.overflowX||''}}catch{return null}};
+   const isScrollableEl=e=>{try{
+     if(!e||e===document.scrollingElement||e===document.documentElement||e===document.body)return false;
+     const m=scrollMetricsOf(e);return !!m&&isScrollableMetrics(m)}catch{return false}};
+   // 全部可滚祖先(内->外,穿 shadow):创作中心类页面整页不滚、内层容器滚,
+   // 只滚窗口/只 scrollIntoView 一次都到不了标题位,必须逐层处理。
+   const scrollableAncestors=e=>composedAncestors(e,40).filter(isScrollableEl);
+   const clippingAncestor=(e,cx,cy)=>{
+     for(const a of composedAncestors(e,40)){
+       try{const st=styleOf(a);
+         if(!['hidden','auto','scroll','overlay','clip'].includes(st.overflowY||'')
+           &&!['hidden','auto','scroll','overlay','clip'].includes(st.overflowX||''))continue;
+         const r=rectOf(a);
+         if(r.width>0&&r.height>0&&(cx<r.left-1||cx>r.right+1||cy<r.top-1||cy>r.bottom+1))return a;
+       }catch{}}
+     return null};
+   const hitTest=(e,phOverlay)=>{
+     const eff=effectiveRect(e),r=eff.rect;
+     const cx=r.x+r.width/2,cy=r.y+r.height/2;
+     const centerInViewport=cx>=0&&cy>=0&&cx<innerWidth&&cy<innerHeight;
+     let occluded=false,occluder=null;
+     if(centerInViewport){const top=deepFromPoint(cx,cy);
+       const topIsPlaceholder=!!(top&&(top===phOverlay||activatableOf(top)
+         ||isPlaceholderText(ownText(top))));
+       occluded=!!(top&&top!==e&&!topIsPlaceholder
+         &&!isComposedAncestor(e,top)&&!isComposedAncestor(top,e));
+       if(occluded){const orr=rectOf(top);
+         occluder={...descriptorOf(top),text:ownText(top).slice(0,60),
+           rect:{x:Math.round(orr.x),y:Math.round(orr.y),
+             width:Math.round(orr.width),height:Math.round(orr.height)}}}}
+     const clip=clippingAncestor(e,cx,cy);
+     return {rect:r,center:{x:cx,y:cy},centerInViewport,occluded,occluder,
+       clippedBy:clip?descriptorOf(clip):null}};
+   // 把滚动增量分摊到可滚祖先(内层优先,尊重各自边界),余量给窗口。
+   const applyScrollDelta=(e,dx,dy)=>{
+     let rx=dx,ry=dy;const scrolled=[];
+     for(const a of scrollableAncestors(e)){
+       if(!rx&&!ry)break;
+       const m=scrollMetricsOf(a);if(!m)continue;
+       const ay=ry>0?Math.min(ry,Math.max(0,m.scrollHeight-m.clientHeight-m.scrollTop))
+         :Math.max(ry,-m.scrollTop);
+       const ax=rx>0?Math.min(rx,Math.max(0,m.scrollWidth-m.clientWidth-m.scrollLeft))
+         :Math.max(rx,-m.scrollLeft);
+       if(ax||ay){try{a.scrollTop=m.scrollTop+ay;a.scrollLeft=m.scrollLeft+ax}catch{}
+         scrolled.push({...descriptorOf(a),deltaX:ax,deltaY:ay});rx-=ax;ry-=ay}}
+     if(rx||ry){const bx=scrollX||0,by=scrollY||0;
+       try{window.scrollBy(rx,ry)}catch{}
+       const ax=(scrollX||0)-bx,ay=(scrollY||0)-by;
+       if(ax||ay)scrolled.push({tag:'WINDOW',descriptor:'window',selector:null,deltaX:ax,deltaY:ay});
+       rx-=ax;ry-=ay}
+     return {appliedX:dx-rx,appliedY:dy-ry,remainingX:rx,remainingY:ry,scrolled}};
+   // 目标显露:原生 scrollIntoView 穿祖先居中 -> 复检命中 -> 被内层容器裁剪
+   // 则逐层居中 -> 被粘性头/浮层遮挡则按 planReveal 调偏移绕开,有界重试。
+   // 旧逻辑:rect 与视口重叠就跳过滚动,滚完也不复检,遮挡直接报错给 agent。
+   const revealElement=e=>{
+     const attempts=[];const triedDirs=[];
+     try{e.scrollIntoView({block:'center',inline:'center',behavior:'auto'})}catch{}
+     attempts.push({step:'scrollIntoView-center'});
+     for(let i=0;i<4;i++){
+       const ph=placeholderSourceOf(e);
+       const hit=hitTest(e,ph.overlay);
+       if(hit.centerInViewport&&!hit.occluded&&!hit.clippedBy)
+         return {attempts,occluded:false,occluder:null,clippedBy:null,centerInViewport:true};
+       if(hit.clippedBy||!hit.centerInViewport){
+         // 逐层把元素中心对到每个可滚祖先中心(内->外),再对窗口中心
+         let moved=false;
+         for(const a of scrollableAncestors(e)){
+           const r=rectOf(e),ar=rectOf(a);
+           const ddx=Math.round((r.x+r.width/2)-(ar.x+ar.width/2));
+           const ddy=Math.round((r.y+r.height/2)-(ar.y+ar.height/2));
+           if(Math.abs(ddx)<=4&&Math.abs(ddy)<=4)continue;
+           const m=scrollMetricsOf(a);if(!m)continue;
+           const ay=ddy>0?Math.min(ddy,Math.max(0,m.scrollHeight-m.clientHeight-m.scrollTop))
+             :Math.max(ddy,-m.scrollTop);
+           const ax=ddx>0?Math.min(ddx,Math.max(0,m.scrollWidth-m.clientWidth-m.scrollLeft))
+             :Math.max(ddx,-m.scrollLeft);
+           if(ax||ay){try{a.scrollTop=m.scrollTop+ay;a.scrollLeft=m.scrollLeft+ax}catch{}
+             attempts.push({step:'center-in-ancestor',...descriptorOf(a),deltaX:ax,deltaY:ay});
+             moved=true}}
+         const r2=rectOf(e),cx2=r2.x+r2.width/2,cy2=r2.y+r2.height/2;
+         if(cx2<0||cy2<0||cx2>=innerWidth||cy2>=innerHeight){
+           const bx=scrollX||0,by=scrollY||0;
+           try{window.scrollBy(Math.round(cx2-innerWidth/2),Math.round(cy2-innerHeight/2))}catch{}
+           const ax=(scrollX||0)-bx,ay=(scrollY||0)-by;
+           if(ax||ay){attempts.push({step:'center-in-window',deltaX:ax,deltaY:ay});moved=true}}
+         if(moved)continue;
+         if(!hit.occluded)break;
+       }
+       if(hit.occluded&&hit.occluder){
+         const plan=planReveal({rect:hit.rect,viewport:{width:innerWidth,height:innerHeight},
+           occluderRect:hit.occluder.rect,avoidDirections:triedDirs});
+         if(plan.blocked){attempts.push({step:'occlusion-plan',blocked:true,reason:plan.reason});break}
+         const applied=applyScrollDelta(e,plan.scrollDeltaX,plan.scrollDeltaY);
+         attempts.push({step:'occlusion-shift',direction:plan.direction,
+           planned:{deltaX:plan.scrollDeltaX,deltaY:plan.scrollDeltaY},
+           appliedX:applied.appliedX,appliedY:applied.appliedY,scrolled:applied.scrolled});
+         if(!applied.appliedX&&!applied.appliedY){
+           if(plan.direction&&!triedDirs.includes(plan.direction)){triedDirs.push(plan.direction);continue}
+           break}
+         continue}
+       break}
+     const ph2=placeholderSourceOf(e);
+     const final=hitTest(e,ph2.overlay);
+     return {attempts,occluded:final.occluded,occluder:final.occluder,
+       clippedBy:final.clippedBy,centerInViewport:final.centerInViewport}};
+   // 内层可滚容器发现(state/scroll container:largest 共用):限量扫描,
+   // 先用 scroll/client 尺寸差粗筛再读 overflow,避免全 DOM 强制布局。
+   const collectScrollableElements=()=>{
+     const out=[];let scanned=0;
+     for(const root of allRoots()){
+       if(scanned>=6000)break;
+       let els=[];try{els=root.querySelectorAll('*')}catch{}
+       for(const e of els){if(scanned++>=6000)break;
+         try{if(!e.clientHeight||!e.clientWidth)continue;
+           if((e.scrollHeight||0)<=e.clientHeight+4&&(e.scrollWidth||0)<=e.clientWidth+4)continue;
+           if(!isScrollableEl(e))continue;
+           const r=rectOf(e);if(r.width<=0||r.height<=0)continue;
+           out.push({e,...descriptorOf(e),...scrollMetricsOf(e),
+             rect:{x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)},
+             canScrollUp:(e.scrollTop||0)>0,
+             canScrollDown:(e.scrollTop||0)<(e.scrollHeight||0)-e.clientHeight-1});
+         }catch{}}}
+     return rankScrollableContainers(out,8)};
+   const scrollableContainersInfo=()=>collectScrollableElements()
+     .map(({e,...rest})=>rest);
+   // 白屏探针:轻量限量扫描,字段供 judgeBlankPage 判定(主进程同一口径)。
+   const contentProbe=()=>{
+     let textLength=0,scanned=0;
+     try{const base=document.body||document.documentElement;
+       const walker=document.createTreeWalker(base,NodeFilter.SHOW_TEXT);
+       let node;while((node=walker.nextNode())&&scanned++<600&&textLength<2000){
+         const pe=node.parentElement;
+         if(pe&&/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(pe.tagName))continue;
+         textLength+=String(node.nodeValue||'').replace(/\\s+/g,' ').trim().length}}catch{}
+     let elementCount=0,interactiveCount=0,mediaCount=0;
+     try{elementCount=document.getElementsByTagName
+       ?document.getElementsByTagName('*').length
+       :document.querySelectorAll('*').length}catch{}
+     try{interactiveCount=Math.min(999,document.querySelectorAll(
+       'button,a[href],input,textarea,select,[contenteditable]:not([contenteditable="false"]),[role="button"],[role="textbox"]').length)}catch{}
+     try{mediaCount=document.querySelectorAll('img,video,canvas').length}catch{}
+     const probe={url:location.href,title:document.title,
+       readyState:document.readyState||'',textLength,elementCount,
+       interactiveCount,mediaCount};
+     return {...probe,...judgeBlankPage(probe),
+       blankPage:judgeBlankPage(probe).blank}};
    // 占位关联:编辑器自身属性 > aria-labelledby > aria-label(占位式) >
    // 同容器占位覆盖层/兄弟(抖音激活后占位文字是独立覆盖层,未与编辑器关联,
    // 不关联则激活后按占位文字找不到编辑器)。结果按元素缓存,单次脚本内 DOM 不变。
@@ -318,23 +534,22 @@ function pageScript(kind,arg){
      return !t&&!!(e.querySelector&&e.querySelector('svg,img'))};
    const info=e=>{const eff=effectiveRect(e),r=eff.rect,cv=cleanValue(e),f=fields(e);
      const act=activatableOf(e),phSrc=placeholderSourceOf(e);
-     const cx=r.x+r.width/2,cy=r.y+r.height/2;
-     let occluded=false;
      // shadow 内元素 elementFromPoint 只返回宿主,旧判定 top.contains(e) 跨 shadow
-     // 恒为 false -> 评论框被误判遮挡拒绝输入。改深挖到 shadow 内层 + 组合祖先判定。
-     // 占位覆盖层盖在编辑器上不算遮挡(点击它同样激活/聚焦编辑器)。
-     if(cx>=0&&cy>=0&&cx<innerWidth&&cy<innerHeight){const top=deepFromPoint(cx,cy);
-       const topIsPlaceholder=!!(top&&(top===phSrc.overlay||activatableOf(top)
-         ||isPlaceholderText(ownText(top))));
-       occluded=!!(top&&top!==e&&!topIsPlaceholder
-         &&!isComposedAncestor(e,top)&&!isComposedAncestor(top,e))}
+     // 恒为 false -> 评论框被误判遮挡拒绝输入。hitTest 深挖到 shadow 内层 +
+     // 组合祖先判定;占位覆盖层盖在编辑器上不算遮挡。遮挡时带 occluder 描述。
+     const hit=hitTest(e,phSrc.overlay);
+     const occluded=hit.occluded
      const vl=arg.valueLimit||500;
      return {tag:e.tagName,role:f.role,aria:f.aria,title:f.title,placeholder:f.placeholder,
        placeholderSource:phSrc.source||(act?'activatable':''),
        text:f.text.slice(0,80),editable:isRealEditor(e),
        activatable:!!act,...(act?{activation:'click',activatableBasis:act.basis}:{}),
        contentEditable:!!e.isContentEditable,value:cv.value.slice(0,vl),rawValue:cv.rawValue.slice(0,vl),
-       placeholderOnly:cv.placeholderOnly,visible:vis(e),occluded,disabled:f.disabled,
+       placeholderOnly:cv.placeholderOnly,visible:vis(e),occluded,
+       ...(occluded?{occluder:hit.occluder}:{}),
+       centerInViewport:hit.centerInViewport,
+       ...(hit.clippedBy?{clippedBy:hit.clippedBy}:{}),
+       disabled:f.disabled,
        type:f.type,iconOnly:iconOnlyOf(e),rectAdjusted:eff.adjusted,
        rect:{x:Math.round(r.x*100)/100,y:Math.round(r.y*100)/100,width:Math.round(r.width*100)/100,height:Math.round(r.height*100)/100},
        inViewport:r.bottom>0&&r.right>0&&r.top<innerHeight&&r.left<innerWidth,
@@ -345,43 +560,104 @@ function pageScript(kind,arg){
      pageHeight:document.documentElement?document.documentElement.scrollHeight:innerHeight});
    const kind=${JSON.stringify(kind)};
    if(kind==='viewport')return {url:location.href,title:document.title,viewport:viewport()};
-   const scrollTarget=()=>{
-     if(arg.selector){try{return document.querySelector(arg.selector)}catch{return null}}
-     if(arg.text){const q=norm(arg.text);let best=null,bestArea=Infinity,scanned=0;
+   if(kind==='frames'){const out=[];
+     for(const e of document.querySelectorAll('iframe,frame')){if(out.length>=24)break;
+       const r=e.getBoundingClientRect();
+       out.push({src:e.src||'',name:e.name||'',title:e.title||'',
+         rect:{x:Math.round(r.x*100)/100,y:Math.round(r.y*100)/100,
+           width:Math.round(r.width*100)/100,height:Math.round(r.height*100)/100},
+         visible:r.width>0&&r.height>0})}
+     return {frames:out,viewport:viewport()};}
+   if(kind==='contentProbe')return contentProbe();
+   // scroll 目标解析:容器本身 / 锚点的最近可滚祖先 / 最大内层容器 /
+   // 视口点下容器 / 整页。命中元素不可滚时解析到祖先并在结果说明,
+   // 不再对不可滚元素 scrollBy 静默无动作(旧行为 moved:false 无解释)。
+   const findScrollAnchor=()=>{
+     const sel=arg.selector||arg.targetSelector;
+     if(sel){const found=deepQueryAll(sel);
+       return found.find(e=>vis(e))||found[0]||null}
+     const txt=arg.text||arg.targetText;
+     if(txt){const q=norm(txt);
+       if(arg.targetText){ // 锚点按占位/文字找交互元素(标题框等)
+         for(const e of collect(true)){if(!vis(e))continue;const f=fields(e);
+           if([f.placeholder,f.text,f.aria,f.title].some(v=>v&&norm(v).includes(q)))return e}}
+       let best=null,bestArea=Infinity,scanned=0;
        for(const e of document.querySelectorAll('div,section,main,ul,ol,aside,article')){
          if(scanned++>6000)break;
-         if(e.scrollHeight<=e.clientHeight+4&&e.scrollWidth<=e.clientWidth+4)continue;
          const t=norm((e.textContent||'').slice(0,4000));
          if(!t.includes(q))continue;
          const r=e.getBoundingClientRect(),area=r.width*r.height;
          if(area>0&&area<bestArea){best=e;bestArea=area}}
        return best}
      return null};
+   const resolveScrollTarget=()=>{
+     if(arg.container==='page')return {el:null,resolvedFrom:'page',anchor:null};
+     if(arg.container==='largest'){
+       const top=collectScrollableElements()[0];
+       return top?{el:top.e,resolvedFrom:'largest-inner-container',anchor:null}
+         :{el:null,resolvedFrom:'page-fallback-no-inner-container',anchor:null}}
+     if(arg.atX!=null&&arg.atY!=null){
+       const top=deepFromPoint(arg.atX,arg.atY);
+       if(top){if(isScrollableEl(top))
+           return {el:top,resolvedFrom:'at-point',anchor:top};
+         const anc=scrollableAncestors(top)[0];
+         if(anc)return {el:anc,resolvedFrom:'at-point-ancestor',anchor:top}}
+       return {el:null,resolvedFrom:'page-fallback-at-point',anchor:top||null}}
+     const sel=arg.selector||arg.targetSelector,txt=arg.text||arg.targetText;
+     if(sel||txt){
+       const anchor=findScrollAnchor();
+       if(!anchor)return {el:null,resolvedFrom:'not-found',anchor:null,notFound:true};
+       const anchorOnly=!!(arg.targetSelector||arg.targetText);
+       if(!anchorOnly&&isScrollableEl(anchor))
+         return {el:anchor,resolvedFrom:'self',anchor};
+       const anc=scrollableAncestors(anchor)[0];
+       if(anc)return {el:anc,resolvedFrom:anchorOnly?'anchor-ancestor':'ancestor',anchor};
+       return {el:null,resolvedFrom:'page-fallback-no-scrollable-ancestor',anchor}}
+     return {el:null,resolvedFrom:'page',anchor:null}};
+   const scrollTargetInfo=resolved=>{
+     const el=resolved.el;
+     if(!el)return null;
+     const r=el.getBoundingClientRect();
+     return {...descriptorOf(el),resolvedFrom:resolved.resolvedFrom,
+       ...(resolved.anchor&&resolved.anchor!==el?{anchor:descriptorOf(resolved.anchor)}:{}),
+       scrollLeft:el.scrollLeft,scrollTop:el.scrollTop,
+       scrollWidth:el.scrollWidth,scrollHeight:el.scrollHeight,
+       clientWidth:el.clientWidth,clientHeight:el.clientHeight,
+       canScrollUp:(el.scrollTop||0)>0,
+       canScrollDown:(el.scrollTop||0)<(el.scrollHeight||0)-(el.clientHeight||0)-1,
+       rect:{x:Math.round(r.x),y:Math.round(r.y),width:Math.round(r.width),height:Math.round(r.height)}}};
+   const scrollLocatorError=()=>{
+     const sel=arg.selector||arg.targetSelector;
+     if(!sel)return null;
+     const serr=selectorError(sel);
+     return serr?invalidSelectorResult(sel,serr,'scroll'):null};
    if(kind==='scrollInfo'){
-     if(arg.selector){const serr=selectorError(arg.selector);
-       if(serr)return {...invalidSelectorResult(arg.selector,serr,'scroll'),
-         viewport:viewport(),target:null,found:false}}
-     const want=!!(arg.selector||arg.text);
-     const target=want?scrollTarget():null;
-     const t=target?{scrollLeft:target.scrollLeft,scrollTop:target.scrollTop,
-       scrollWidth:target.scrollWidth,scrollHeight:target.scrollHeight,
-       clientWidth:target.clientWidth,clientHeight:target.clientHeight,
-       rect:(()=>{const r=target.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height}})()}:null;
-     return {viewport:viewport(),target:t,found:!want||!!target};
+     const lerr=scrollLocatorError();
+     if(lerr)return {...lerr,viewport:viewport(),target:null,found:false};
+     const resolved=resolveScrollTarget();
+     return {viewport:viewport(),target:scrollTargetInfo(resolved),
+       resolvedFrom:resolved.resolvedFrom,found:!resolved.notFound};
    }
    if(kind==='scrollTo'){
-     if(arg.selector){const serr=selectorError(arg.selector);
-       if(serr)return {...invalidSelectorResult(arg.selector,serr,'scroll'),found:false}}
-     const want=!!(arg.selector||arg.text);
-     const target=want?scrollTarget():null;
-     if(want&&!target)return {ok:false,found:false}; // 指定容器找不到:绝不回退滚整页
+     const lerr=scrollLocatorError();
+     if(lerr)return {...lerr,found:false};
+     const resolved=resolveScrollTarget();
+     if(resolved.notFound)return {ok:false,found:false,resolvedFrom:resolved.resolvedFrom};
+     const target=resolved.el;
      const el=target||document.scrollingElement||document.documentElement;
-     if(arg.mode==='absolute'){
+     const behavior=arg.behavior||'auto';
+     if(arg.mode==='edge'){
+       const top=arg.to==='bottom'?(el.scrollHeight||0):0;
+       if(target)target.scrollTo({left:target.scrollLeft,top,behavior});
+       else window.scrollTo({left:scrollX||0,top,behavior});
+     }else if(arg.mode==='absolute'){
        const x=arg.x==null?el.scrollLeft:arg.x,y=arg.y==null?el.scrollTop:arg.y;
-       if(target)target.scrollTo({left:x,top:y,behavior:arg.behavior||'auto'});
-       else window.scrollTo({left:x,top:y,behavior:arg.behavior||'auto'});
-     }else if(target){target.scrollBy({left:arg.deltaX||0,top:arg.deltaY||0,behavior:arg.behavior||'auto'})}
-     return {ok:true,found:true};
+       if(target)target.scrollTo({left:x,top:y,behavior});
+       else window.scrollTo({left:x,top:y,behavior});
+     }else if(target){target.scrollBy({left:arg.deltaX||0,top:arg.deltaY||0,behavior})}
+     else window.scrollBy({left:arg.deltaX||0,top:arg.deltaY||0,behavior});
+     return {ok:true,found:true,resolvedFrom:resolved.resolvedFrom,
+       target:scrollTargetInfo(resolved)};
    }
    if(kind==='state'||kind==='stateText'){
      const errors=[];let items=[];
@@ -405,18 +681,18 @@ function pageScript(kind,arg){
            parts.push(t);len+=t.length+1}}
        text=parts.join(' ').slice(0,cap)}
      catch(err){errors.push(String(err&&err.message||err))}
+     let scrollableContainers=[],content=null;
+     if(kind==='state'){
+       try{scrollableContainers=scrollableContainersInfo()}catch(err){errors.push('scrollableContainers: '+String(err&&err.message||err))}
+       try{content=contentProbe()}catch{}}
      return {url:location.href,title:document.title,text,
        buttons:items.filter(i=>i.text&&!i.activatable).map(i=>i.text.slice(0,60)).slice(0,40),
        inputs:items.filter(i=>i.editable||i.activatable).slice(0,20),elements:items,
+       scrollableContainers,
+       ...(content?{content,blankPage:!!content.blankPage}:{}),
        viewport:viewport(),errors};
    }
    // ---- 提交按钮推断 + 发送快照(抖音图标发送键 / 发送确认)----
-   const deepQueryAll=(sel,startRoot)=>{
-     const out=[];const seen=new Set();
-     for(const root of allRoots(startRoot||document)){
-       let els=[];try{els=root.querySelectorAll(sel)}catch{}
-       for(const e of els)if(!seen.has(e)){seen.add(e);out.push(e)}}
-     return out};
    const deepActive=()=>{let a=document.activeElement;let guard=0;
      while(a&&a.shadowRoot&&a.shadowRoot.activeElement&&guard++<10)a=a.shadowRoot.activeElement;
      return a};
@@ -597,11 +873,11 @@ function pageScript(kind,arg){
    const idx=(arg.index!=null?Number(arg.index):(arg.nth!=null?Number(arg.nth):0));
    const chosen=candidates[Math.max(0,Math.min(candidates.length-1,Number.isFinite(idx)?idx:0))];
    const el=chosen.e;
-   if(arg.scrollIntoView!==false&&kind!=='read'){
-     try{el.scrollIntoView({block:'center',inline:'center',behavior:'auto'})}catch{}}
+   let reveal=null;
+   if(arg.scrollIntoView!==false&&kind!=='read')reveal=revealElement(el);
    return {ok:true,score:chosen.score,matchedField:chosen.field,
      ...(chosen.inferred?{inferred:chosen.inferred,basis:chosen.basis}:{}),
-     candidates:candInfo,...info(el)};
+     candidates:candInfo,...info(el),...(reveal?{reveal}:{})};
   })()`
 }
 
@@ -772,7 +1048,7 @@ async function uploadFiles(wc,selector,files){
 }
 const SEND_RE=/^(发送|发布|发表|立即发布|确认发布|确认发送|发送评论|发布评论|发表评论|发送回复|发布回复|post|send|publish|submit|tweet)(\s*[>»→])?$/i
 // 命令执行器:本机回环接口与内置中继通道共用同一套规则
-function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepareAutomation,finishAutomation,isPaused,peekPaused,setMode,startSession,endSession}){
+function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTabs,log,prepareAutomation,finishAutomation,isPaused,peekPaused,setMode,startSession,endSession}){
   let lastActionAt=0
   const queues=new Map() // memberCode -> promise chain(写操作串行,读操作不排队)
   function enqueue(key,fn){
@@ -799,8 +1075,10 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
       // upload 白名单在开窗口之前校验
       let uploadFilesChecked=null
       if(action==='upload'){
+        // 全局白名单对所有成员生效;未注入 getWhitelist 时回退成员旧字段(兼容旧调用方)。
+        const dirs=typeof getWhitelist==='function'?getWhitelist():m.fileWhitelist
         uploadFilesChecked=(d.files||[]).map(f=>{
-          const real=insideWhitelist(String(f),m.fileWhitelist)
+          const real=insideWhitelist(String(f),dirs)
           if(!real)throw Object.assign(Error('file outside whitelist: '+path.basename(String(f))),{code:'file_outside_whitelist',retryable:false})
           return real})
         if(!uploadFilesChecked.length)throw invalid(action,'upload needs files[]',{examples:[{action:'upload',files:['C:/whitelisted/a.png']}]})
@@ -811,7 +1089,7 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
         if(gap<450)await sleep(Math.min(rand(350,1100)-Math.min(gap,350),Math.max(0,ctx.deadline-Date.now())))
       }
       ctx.stage='open-tab'
-      let target=null,opened=null
+      let target=null,opened=null,navInfo=null
       if(action==='open'||action==='newTab'){
         const maxTabs=Number.isFinite(+d.maxTabs)?Math.max(1,Math.min(100,+d.maxTabs)):30
         const existing=listTabs(m)
@@ -830,7 +1108,8 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
         if(!target)throw Object.assign(Error('open failed'),{code:'open_failed',retryable:true})
         opened=target
         await waitLoad(target.tab.view.webContents,20000,ctx)
-        if(human)await sleep(Math.min(rand(900,2200),Math.max(0,ctx.deadline-Date.now())))
+        navInfo=await navContent(target.tab.view.webContents,ctx,d,d.url)
+        if(human&&!navInfo?.blank)await sleep(Math.min(rand(900,2200),Math.max(0,ctx.deadline-Date.now())))
       }else{
         target=resolveTab(m,d)
         if(!target){
@@ -881,11 +1160,58 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
       try{
       if(prepareAutomation)prepareAutomation(entry,tab,d)
       const meta=meta0
+      // ---- 子 frame(iframe)支持:Cloudflare 验证等跨域 iframe 内容主文档
+      // 定位不到。主进程 WebFrameMain 可在任意 frame 执行定位脚本;命中 rect
+      // 加 iframe 在主视口的偏移后,真实鼠标(CDP)坐标即主视口 CSS 像素。
+      const listFrames=async()=>{
+        let frames=[]
+        try{frames=(wc.mainFrame&&wc.mainFrame.framesInSubtree)||[]}catch{}
+        let rects=[]
+        try{rects=(await js(wc,pageScript('frames',{}),ctx,'frames',4000)).frames||[]}catch{}
+        const used=new Set()
+        return frames.map((f,i)=>{
+          const url=(()=>{try{return f.url||''}catch{return ''}})()
+          const name=(()=>{try{return f.name||''}catch{return ''}})()
+          let rect=null
+          if(i>0){
+            let j=rects.findIndex((r,k)=>!used.has(k)&&r.src&&url
+              &&(url.startsWith(r.src)||r.src.startsWith(url.split('#')[0])))
+            if(j<0)j=rects.findIndex((r,k)=>!used.has(k)&&(name?r.name===name:true))
+            if(j>=0){used.add(j);rect=rects[j].rect}}
+          let crossOrigin=false
+          try{crossOrigin=i>0&&!!url&&new URL(url).origin!==new URL(wc.getURL()).origin}catch{}
+          return {index:i,url,name,isMain:i===0,rect,crossOrigin,_frame:f}
+        })
+      }
+      const publicFrames=fs=>fs.map(({_frame,...rest})=>rest)
+      const resolveFrame=async arg=>{
+        if(arg.frameUrl==null&&arg.frameIndex==null&&arg.frame==null)return null
+        const frames=await listFrames()
+        const pick=core.pickFrame(publicFrames(frames),arg)
+        if(pick.error)return {error:{ok:false,code:pick.code,layer:'automation',stage:'frame',
+          retryable:true,error:pick.error,frames:publicFrames(frames),
+          hint:'state 返回 frames 列表;用 frameIndex 精确选,或 coordinateClick 直接点 iframe rect 区域'}}
+        const hit=frames[pick.hit.index]
+        return {frame:hit._frame,info:publicFrames([hit])[0],offset:hit.rect||{x:0,y:0}}
+      }
+      const offsetRect=(rect,off)=>rect?{...rect,
+        x:Math.round((rect.x+(off?.x||0))*100)/100,
+        y:Math.round((rect.y+(off?.y||0))*100)/100}:rect
       const locate=async (arg,opts={})=>{
         ctx.stage='locate'
         const preview=!!(arg.preview||arg.dryRun)
+        const fr=await resolveFrame(arg)
+        if(fr&&fr.error)return fr.error
+        const target=fr?fr.frame:wc
+        const runLocate=async a=>{
+          const r=await js(target,pageScript('locate',a),ctx,'locate',12000)
+          if(fr&&r&&typeof r==='object'){
+            if(r.rect)r.rect=offsetRect(r.rect,fr.offset)
+            for(const c of r.candidates||[])if(c.rect)c.rect=offsetRect(c.rect,fr.offset)
+            r.frame=fr.info;r.inFrame=true}
+          return r}
         // 先只算候选不滚动:歧义/index 错误时页面不被滚走;判定通过后再滚到命中处取新 rect
-        const r=await js(wc,pageScript('locate',{...arg,scrollIntoView:false}),ctx,'locate',12000)
+        const r=await runLocate({...arg,scrollIntoView:false})
         if(!r.ok)return {...r,layer:r.layer||'automation',stage:r.stage||'locate',
           retryable:r.retryable!==undefined?r.retryable:false}
         let hitIndex=arg.index!=null?Number(arg.index):(arg.nth!=null?Number(arg.nth):0)
@@ -909,16 +1235,20 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
         }
         if(preview||opts.noRelocate)return {...r,ambiguous,hitIndex}
         const hitCand=r.candidates[hitIndex]||r
-        if(hitCand.inViewport&&hitCand.visible!==false){
+        // 旧逻辑 rect 与视口重叠就跳过滚动:标题在内层容器里被裁剪/被粘性头
+        // 盖住时 rect 仍在视口内,于是从不滚动、直接报 occluded。只有中心在
+        // 视口内且未遮挡未裁剪才免滚;否则走 reveal 穿越可滚祖先+偏移绕开。
+        if(hitCand.inViewport&&hitCand.visible!==false&&!hitCand.occluded
+          &&hitCand.centerInViewport!==false&&!hitCand.clippedBy){
           // 已在视口内:按 index 重取一次准确 rect(不滚动)
           if(hitIndex===0)return {...r,hitIndex}
-          const r2=await js(wc,pageScript('locate',{...arg,index:hitIndex,scrollIntoView:false}),ctx,'locate',12000)
+          const r2=await runLocate({...arg,index:hitIndex,scrollIntoView:false})
           return r2.ok?{...r2,candidates:r.candidates,hitIndex}:r
         }
-        const r2=await js(wc,pageScript('locate',{...arg,index:hitIndex,scrollIntoView:true}),ctx,'locate',12000)
+        const r2=await runLocate({...arg,index:hitIndex,scrollIntoView:true})
         if(!r2.ok)return r2
         await sleep(Math.min(180,Math.max(0,ctx.deadline-Date.now()))) // scrollIntoView 后等布局稳定
-        const r3=await js(wc,pageScript('locate',{...arg,index:hitIndex,scrollIntoView:false}),ctx,'locate',12000)
+        const r3=await runLocate({...arg,index:hitIndex,scrollIntoView:false})
         return r3.ok?{...r3,candidates:r.candidates,hitIndex}:{...r2,candidates:r.candidates,hitIndex}
       }
       // 点击激活区后等懒挂载编辑器出现:先按原定位文字/selector 轮询(占位覆盖层
@@ -968,19 +1298,27 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
           return {width:Math.round(b.width/(zoom||1)),height:Math.round(b.height/(zoom||1)),
             devicePixelRatio:zoom||1,scrollX:0,scrollY:0,zoomFactor:zoom}}
       }
-      const getState=async()=>{
+      const getState=async(arg={})=>{
         ctx.stage='state'
         const vp=await getViewport()
+        const frames=publicFrames(await listFrames().catch(()=>[]))
+        const fr=await resolveFrame(arg)
+        if(fr&&fr.error)return {...fr.error,frames,tabId:tab.id,member:m.code}
+        const target=fr?fr.frame:wc
         let structured=null,errors=[]
-        try{structured=await js(wc,pageScript('state',{}),ctx,'state-structured',9000)}
+        try{structured=await js(target,pageScript('state',{}),ctx,'state-structured',9000)}
         catch(e){errors.push('structured: '+String(e.message||e))}
+        if(fr&&structured){
+          for(const list of [structured.elements,structured.inputs])
+            for(const it of list||[])if(it.rect)it.rect=offsetRect(it.rect,fr.offset)
+          structured.frame=fr.info;structured.inFrame=true}
         if(structured&&!structured.errors?.length)
-          return {ok:true,...structured,...viewportMeta({...structured.viewport,zoomFactor:vp.zoomFactor}),
+          return {ok:true,...structured,frames,...viewportMeta({...vp,zoomFactor:vp.zoomFactor}),
             degraded:false,muted:meta0().muted,tabId:tab.id,member:m.code,active:entry.activeTabId===tab.id}
         if(structured?.errors?.length)errors.push(...structured.errors)
         // 单项失败不丢整层:结构化元素可用时保留,只标 degraded
         if(structured&&(structured.elements?.length||structured.text))
-          return {ok:true,...structured,...viewportMeta({...structured.viewport,zoomFactor:vp.zoomFactor}),
+          return {ok:true,...structured,frames,...viewportMeta({...vp,zoomFactor:vp.zoomFactor}),
             degraded:true,errors,muted:meta0().muted,tabId:tab.id,member:m.code,active:entry.activeTabId===tab.id}
         // 分层降级:结构化失败/部分失败 -> 纯文本兜底 -> 宿主侧元信息兜底,单项失败不拖垮整个 state
         let textState=null
@@ -991,19 +1329,26 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
           url:base.url||meta().url,title:base.title||meta().title,
           text:base.text||'',buttons:base.buttons||[],inputs:base.inputs||[],
           elements:base.elements||[],
+          scrollableContainers:base.scrollableContainers||[],frames,
+          ...(base.content?{content:base.content,blankPage:!!base.blankPage}:{}),
           ...viewportMeta({...(base.viewport||vp),zoomFactor:vp.zoomFactor}),
           muted:meta0().muted,tabId:tab.id,member:m.code,active:entry.activeTabId===tab.id}
       }
       let result
       if(action==='open'||action==='newTab')
-        result={ok:true,isNewWindow:!!opened?.isNew,reusedTab:!!opened?.reused,...meta()}
+        result=navInfo?.blank?blankPageResult(action,navInfo,meta())
+          :{ok:true,isNewWindow:!!opened?.isNew,reusedTab:!!opened?.reused,
+            ...(navInfo?{content:navInfo}:{}),...meta()}
       else if(action==='goto'){ctx.stage='goto'
         if(entry.navigateTab(tab,d.url,false)===false)
           result={ok:false,code:'invalid_url',layer:'automation',stage:'goto',retryable:false,
             error:'goto url must be http(s): '+String(d.url),...meta()}
         else{await waitLoad(wc,20000,ctx);
-          if(human)await sleep(Math.min(rand(900,2200),Math.max(0,ctx.deadline-Date.now())))
-          result={ok:true,loading:wc.isDestroyed()?false:wc.isLoading(),...meta()}}}
+          navInfo=await navContent(wc,ctx,d,d.url)
+          if(human&&!navInfo?.blank)await sleep(Math.min(rand(900,2200),Math.max(0,ctx.deadline-Date.now())))
+          result=navInfo?.blank?blankPageResult('goto',navInfo,meta())
+            :{ok:true,loading:wc.isDestroyed()?false:wc.isLoading(),
+              ...(navInfo?{content:navInfo}:{}),...meta()}}}
       else if(action==='activateTab')result={ok:true,...meta()}
       else if(action==='closeTab'){const closed=entry.closeTab(tab.id)
         result={ok:closed,closedTabId:tab.id,activeTabId:entry.activeTabId||null,tabs:listTabs(m)}}
@@ -1021,7 +1366,8 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
               ...(loc.activatable?{activation:'click',willActivate:true,
                 activatableBasis:loc.activatableBasis}:{}),
               inferred:loc.inferred,disabled:loc.disabled,iconOnly:loc.iconOnly,
-              inViewport:loc.inViewport,visible:loc.visible,occluded:loc.occluded,inShadow:loc.inShadow},
+              inViewport:loc.inViewport,visible:loc.visible,occluded:loc.occluded,inShadow:loc.inShadow,
+              ...(loc.frame?{frame:loc.frame,inFrame:true}:{})},
               candidates:(loc.candidates||[]).slice(0,8),candidateCount:(loc.candidates||[]).length,...meta()}
           }else if(loc.visible===false||!loc.rect||loc.rect.width<=0||loc.rect.height<=0)
             result={ok:false,code:'not_visible',layer:'automation',stage:'click',retryable:false,
@@ -1032,7 +1378,12 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
               inferred:loc.inferred,candidates:(loc.candidates||[]).slice(0,8),...meta()}
           else if(loc.occluded&&!d.allowOccluded)
             result={ok:false,code:'occluded',layer:'automation',stage:'click',retryable:true,
-              error:'matched element is covered by another element at its center; close the overlay or pass allowOccluded:true',...meta()}
+              error:'matched element is still covered at its center after scrolling all '
+                +'scrollable ancestors and shifting to avoid the occluder; close the overlay, '
+                +'scroll its container (scroll{targetSelector:<target>,to:"top"} or '
+                +'container:"largest"), or pass allowOccluded:true',
+              occluder:loc.occluder||null,reveal:loc.reveal||null,rect:loc.rect,
+              clippedBy:loc.clippedBy||null,...meta()}
           else if((isSubmit||SEND_RE.test(label))&&!d.allowSend)
             result={ok:false,blocked:true,code:'send_blocked',layer:'automation',stage:'click',retryable:false,reason:'发送/发布按钮默认拦截,停在发送前等确认;明确授权时传 allowSend:true',label,inferred:loc.inferred,...meta()}
           else{
@@ -1087,7 +1438,7 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
             result={ok:!(unconfirmed&&d.requireConfirm),tag:loc.tag,text:label.slice(0,60),score:loc.score,
               matchedField:loc.matchedField,inferred:loc.inferred,iconOnly:loc.iconOnly,
               ...(activationInfo||{}),
-              inShadow:loc.inShadow,clickedAt:{x:Math.round(p.x),y:Math.round(p.y)},
+              inShadow:loc.inShadow,...(loc.frame?{frame:loc.frame,inFrame:true}:{}),clickedAt:{x:Math.round(p.x),y:Math.round(p.y)},
               coordinateSystem:core.COORDINATE_SYSTEM,
               ...(sendConfirmation?{sendConfirmation,confirmed:sendConfirmation.confirmed}:{}),
               ...(unconfirmed?{code:d.requireConfirm?'send_unconfirmed':undefined,
@@ -1132,8 +1483,15 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
           result={ok:false,code:'element_disabled',layer:'automation',stage:action,retryable:true,
             error:'matched input is disabled; not typing blind',...meta()}
         else if(loc.visible===false||loc.occluded&&!d.allowOccluded)
-          result={ok:false,code:loc.visible===false?'not_visible':'occluded',layer:'automation',stage:action,retryable:false,
-            error:'matched input is '+(loc.visible===false?'not visible':'covered by another element')+'; not typing blind',...meta()}
+          result={ok:false,code:loc.visible===false?'not_visible':'occluded',layer:'automation',stage:action,
+            retryable:loc.visible!==false,
+            error:'matched input is '+(loc.visible===false?'not visible'
+              :'still covered at its center after scrolling all scrollable ancestors and '
+               +'shifting to avoid the occluder')+'; not typing blind. '
+              +'Try scroll{targetSelector:<input>,to:"top"} / container:"largest", '
+              +'close the overlay, then retry',
+            occluder:loc.occluder||null,reveal:loc.reveal||null,rect:loc.rect,
+            clippedBy:loc.clippedBy||null,...meta()}
         else{
           let activation=null
           if(loc.activatable&&!loc.editable){
@@ -1225,14 +1583,20 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
         ctx.stage='scroll'
         const vp=await getViewport()
         const parsed=parseScroll({...d,_viewportWidth:vp.width,_viewportHeight:vp.height})
-        const targetArg={selector:parsed.selector,text:parsed.text}
+        const targetArg={selector:parsed.selector,text:parsed.text,
+          targetSelector:parsed.targetSelector,targetText:parsed.targetText,
+          container:parsed.container,atX:parsed.atX,atY:parsed.atY}
+        const locator=parsed.selector||parsed.text||parsed.targetSelector
+          ||parsed.targetText||parsed.container
+          ||(parsed.atX!=null?`at(${parsed.atX},${parsed.atY})`:null)
+        const hasTarget=!!locator&&parsed.container!=='page'
         const before=await js(wc,pageScript('scrollInfo',targetArg),ctx,'scroll-info',6000)
           .catch(()=>null)
-        if((parsed.selector||parsed.text)&&(!before||before.found===false))
+        if(hasTarget&&(!before||before.found===false))
           result={ok:false,code:before?.code||'not_found',layer:before?.layer||'automation',
             stage:before?.stage||'scroll',
             retryable:before?.retryable!==undefined?before.retryable:false,
-            error:before?.error||('scroll target not found: '+(parsed.selector||parsed.text)),
+            error:before?.error||('scroll target not found: '+locator),
             ...(before?.selector?{selector:before.selector}:{}),
             expected:core.SCROLL_EXPECTED,...meta()}
         else{
@@ -1242,7 +1606,7 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
             point={x:Math.round(Math.max(10,Math.min(vp.width-10,r.x+r.width/2))),
                    y:Math.round(Math.max(10,Math.min(vp.height-10,r.y+r.height/2)))}}
           let steps=0
-          if(parsed.mode==='absolute'){
+          if(parsed.mode==='absolute'||parsed.mode==='edge'){
             const r=await js(wc,pageScript('scrollTo',parsed),ctx,'scroll',8000)
             if(r&&r.found===false)throw Object.assign(Error('scroll target disappeared'),{code:'not_found',retryable:false})
             if(parsed.behavior==='smooth'){ // 等平滑滚动稳定,不是固定拍脑袋 600ms
@@ -1252,7 +1616,7 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
                 const pos=cur?.target?cur.target.scrollTop:cur?.viewport?.scrollY
                 if(pos!=null&&pos===last)break;last=pos}}
             steps=1
-          }else if(parsed.selector||parsed.text){
+          }else if(hasTarget){
             // 指定容器也分帧小步,不对虚拟列表一次性大增量
             const dist=Math.max(Math.abs(parsed.deltaX),Math.abs(parsed.deltaY))
             steps=Math.max(1,Math.min(240,Math.ceil(dist/240)))
@@ -1276,13 +1640,18 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
           const bp=posOf(before),ap=posOf(after)
           const moved=!!(after&&(bp.x!==ap.x||bp.y!==ap.y))
           result={ok:true,scroll:{...parsed,steps,moved,
-            atBoundary:(parsed.deltaX||parsed.deltaY)&&after?!moved:undefined,
+            resolvedFrom:after?.resolvedFrom||before?.resolvedFrom||null,
+            atBoundary:(parsed.deltaX||parsed.deltaY||parsed.mode==='edge')&&after?!moved:undefined,
+            ...(!moved&&(parsed.deltaX||parsed.deltaY)?{hint:'scroll did not move: already at '
+              +'the boundary, or the page itself does not scroll and the content lives in an '
+              +'inner container; run state to see scrollableContainers, then '
+              +'scroll{container:"largest",deltaY} or scroll{targetSelector:<anchor>,to:"top"}'}:{}),
             before:{scrollX:bvp.scrollX,scrollY:bvp.scrollY,target:before?.target||null},
             after:after?{scrollX:after.viewport?.scrollX,scrollY:after.viewport?.scrollY,target:after.target}:null},
             ...viewportMeta({...vp}),...meta()}
         }
       }
-      else if(action==='state')result=await getState()
+      else if(action==='state')result=await getState(d)
       else if(action==='upload'){
         ctx.stage='upload'
         let selCheck=null
@@ -1371,7 +1740,8 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
           attempts,captureMs,encodeMs,maxBytes,transportBytes:buf.length,
           image:includeImage?{mime,width:size.width,height:size.height,bytes:buf.length,
             dataUrl:'data:'+mime+';base64,'+buf.toString('base64')}:undefined,
-          ...viewportMeta({...vp}),screenshotScale:scale,...meta()}
+          ...viewportMeta({...vp}),screenshotScale:scale,imageWidth:size.width,imageHeight:size.height,
+          coordinateMapping:core.screenshotMapping({imageWidth:size.width,imageHeight:size.height,viewport:vp,clip}),...meta()}
       }
       else if(action==='stopBeforePublish'){
         result={ok:true,stopped:true,state:await getState(),...meta()}
@@ -1401,9 +1771,10 @@ function createExecutor({home,getMember,openEntry,resolveTab,listTabs,log,prepar
       // 参数校验全部在打开窗口之前:坏参数不产生新窗口/新标签/副作用
       if(action==='scroll')parseScroll(d)
       if(action==='coordinateClick'){
-        if(String(d.coordinateSpace||d.space||'viewport')==='screenshot'&&!(+d.screenshotScale>0)&&!(+d.scale>0))
-          throw invalid(action,'screenshot coordinates need explicit screenshotScale from the screenshot result',
-            {examples:[{action:'coordinateClick',x:640,y:480,coordinateSpace:'screenshot',screenshotScale:1.333}]})
+        if(String(d.coordinateSpace||d.space||'viewport')==='screenshot'
+          &&!(+d.screenshotScale>0)&&!(+d.scale>0)&&!(+d.screenshotWidth>0)&&!(+d.imageWidth>0))
+          throw invalid(action,'screenshot coordinates need screenshotWidth/screenshotHeight from the screenshot result image (preferred) or explicit screenshotScale',
+            {examples:[{action:'coordinateClick',x:640,y:480,coordinateSpace:'screenshot',screenshotWidth:1600,screenshotHeight:1000}]})
         toViewportPoint(d,{viewportWidth:1,viewportHeight:1})}
       if(action==='click'&&!d.selector&&!d.text&&!d.label&&!d.aria&&d.intent!=='submit'&&!d.submit)
         throw invalid(action,'click needs text, selector, or intent:"submit"',

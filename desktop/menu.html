@@ -2,9 +2,12 @@
 <html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
 <style>
-:root{color-scheme:light dark}
-body{margin:10px;user-select:none;font:15px "Segoe UI","Microsoft YaHei UI",sans-serif}
-main{padding:6px;border-radius:17px;box-shadow:0 3px 10px #0b18362b;border:1px solid light-dark(#FFFFFFBd,#ffffff25);background:light-dark(#fbfcfefa,#26272bfc);max-height:calc(100vh - 34px);overflow:auto;scrollbar-width:thin}
+:root{color-scheme:light dark}:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+/* html/body 不设 overflow:hidden:body 盒子只包住 main,hidden 会把 main 阴影裁在
+   body 直边内,圆角外三角区留下灰色方角。滚动条靠 scrollbar-width/伪元素隐藏。 */
+html,body{background:transparent;scrollbar-width:none}html::-webkit-scrollbar,body::-webkit-scrollbar{display:none}
+body{margin:12px 16px 26px;user-select:none;font:15px "Segoe UI","Microsoft YaHei UI",sans-serif}
+main{padding:6px;border-radius:17px;box-shadow:0 2px 8px #0b183624;border:1px solid light-dark(#FFFFFFBd,#ffffff25);background:light-dark(#fbfcfefa,#26272bfc);overflow:hidden}
 button{white-space:nowrap;border:0;background:none;border-radius:10px;height:35px;padding:0 11px;display:flex;align-items:center;gap:11px;color:light-dark(#202126,#f5f5f7);font:inherit;width:100%;cursor:pointer;outline:none}
 button:disabled{opacity:.4;cursor:default}
 button:focus{color:white;background:light-dark(#0675e9,#146ada)}

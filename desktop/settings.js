@@ -99,65 +99,85 @@ function editVideo(id){
  sel.onchange=()=>{date.parentElement.hidden=date.disabled=sel.value!=='manual'}
  node(root(),'small',v.capacity?'上轮校准样本共 '+Math.round(v.capacity)+' 秒。':'校准需从确认新周期开始持续观测到耗尽。样本不足时显示未知。')
 }
-async function editAccount(id){
+let settingsMemberId=null
+async function membersPanel(embedded){
+ paneHead('成员账号','每个成员的登录与网站密码都在这里管理。备注名在协作中心卡片上点铅笔修改。')
+ const members=list()
+ if(!members.some(m=>m.id===settingsMemberId))settingsMemberId=members[0]?.id
+ const picker=group('选择成员')
+ const chips=node(picker,'div','','memberChips')
+ for(const m of members){
+   const chip=btn(chips,name(m.id),async()=>{settingsMemberId=m.id;await refreshSection('members')})
+   chip.type='button';chip.classList.toggle('selected',m.id===settingsMemberId)
+   chip.setAttribute('aria-pressed',String(m.id===settingsMemberId))
+ }
+ const id=settingsMemberId
+ if(!id)return node(root(),'small','暂无成员账号','emptyNote')
  const m=member(id)
- popup('账号设置',accountName(id)+' · 编号 '+m.code,'保存',async()=>{
+ const info=group('账号信息')
+ const infoRow=(label,desc,control)=>{
+   const row=node(info,'div','','permRow')
+   const text=node(row,'div','','permText');node(text,'b',label);node(text,'small',desc)
+   if(control)row.append(control)
+   return row
+ }
+ infoRow('登录账号',accountName(id)+' · 编号 '+m.code+(m.main?' · 主账号':''))
+ const aliasRow=infoRow('备注名','留空使用默认名「'+name(id)+'」')
+ const aliasWrap=node(aliasRow,'div','','inlineEdit')
+ const alias=node(aliasWrap,'input');alias.maxLength=48;alias.autocomplete='off';alias.spellcheck=false
+ alias.value=defaultAlias(m.alias)?'':m.alias;alias.placeholder='默认：'+name(id);alias.setAttribute('aria-label','备注名')
+ const aliasSave=btn(aliasWrap,'保存',async()=>{
    await call('rename',{id,alias:alias.value.trim()||(m.main?'主 Muse':'待登录账号')})
-   dialog.close();await reloadModel()
- })
- const alias=input('备注名（留空用默认）',defaultAlias(m.alias)?'':m.alias,'text',false);alias.maxLength=48;alias.placeholder='默认：'+name(id)
- action('密码 / 安全箱登录',()=>savedLogin(id))
- node(root(),'h3','已保存的网站密码','groupTitle')
- node(root(),'small','此身份在内建浏览器登录网站时保存,按身份隔离,本机加密存储。')
+   await reloadModel();notice('备注名已保存');await refreshSection('members')
+ });aliasSave.type='button'
+ const loginRow=infoRow('Muse 登录','使用已保存的登录凭据，或改用其他登录信息')
+ const loginBtn=btn(loginRow,'已保存密码登录',()=>savedLogin(id));loginBtn.type='button'
+ node(root(),'h3','已保存的密码','groupTitle')
+ node(root(),'small','Muse 登录凭据与内建浏览器保存的网站密码都在这里，按成员隔离，本机加密存储，无需主密码。')
  const siteBox=node(root(),'div','','group')
+ // 原「安全密码箱」分类并入此处:Muse 登录凭据作为已保存密码的第一行
+ const vaultState=await call('vault').catch(()=>({available:false,saved:[]}))
+ if(vaultState.available){
+   const saved=vaultState.saved.includes(id)
+   const hint=saved?await call('loginHint',{id}).catch(()=>''):''
+   const row=node(siteBox,'div','','vaultRow')
+   const b=node(row,'b','Muse 登录'+(hint?' · '+hint:saved?' · 已保存':' · 未保存'));b.title=b.textContent
+   const add=(t,fn)=>{const a=btn(row,t,fn);a.type='button'}
+   if(saved)add('登录',()=>savedLogin(id))
+   add(saved?'更新':'保存',()=>entry(id))
+   if(saved)add('删除',()=>{
+     popup('删除这条登录信息？',name(id)+' · 只删除已保存的凭据，保留登录状态。','删除',async()=>{
+       await call('forget',{id});await refreshSection('members')
+     },{label:'取消',fn:()=>refreshSection('members')})
+   })
+ }else node(siteBox,'small','Windows 加密服务不可用，无法保存 Muse 登录凭据。','emptyRow')
+ const sitesWrap=node(siteBox,'div')
  const paintSites=list=>{
-   siteBox.replaceChildren()
-   if(!list.length)node(siteBox,'small','尚未保存网站密码')
+   sitesWrap.replaceChildren()
+   if(!list.length)node(sitesWrap,'small','尚未保存网站密码','emptyRow')
    for(const s of list){
-     const row=node(siteBox,'div','','vaultRow')
+     const row=node(sitesWrap,'div','','vaultRow')
      const b=node(row,'b',s.origin.replace(/^https?:\/\//,'')+' · '+s.login);b.title=s.origin+' · '+s.login
      const reveal=btn(row,'查看',()=>{
        popup('查看密码？',s.origin+' · '+s.login+'\n确认后将显示明文密码。','确认查看',async()=>{
          const c=await call('sitePasswordReveal',{id,origin:s.origin,login:s.login})
          popup('网站密码',c.origin+'\n账号:'+c.login+'\n密码:'+c.password)
-       })
+       },{label:'取消',fn:()=>refreshSection('members')})
      });reveal.type='button'
      const del=btn(row,'删除',async()=>paintSites(await call('sitePasswordDelete',{id,origin:s.origin,login:s.login})));del.type='button'
    }
  }
  paintSites(await call('sitePasswords',{id}).catch(()=>[]))
- node(root(),'h3','文件白名单','groupTitle')
- node(root(),'small','自动化操作此账号浏览器时，只允许读取下列文件夹内的文件。')
- const listBox=node(root(),'div','','group')
- const paint=list=>{
-   listBox.replaceChildren()
-   if(!list.length)node(listBox,'small','尚未添加文件夹')
-   for(const dir of list){
-     const row=node(listBox,'div','','vaultRow')
-     const b=node(row,'b',dir);b.title=dir
-     const del=btn(row,'删除',async()=>paint(await call('whitelistRemove',{id,dir})));del.type='button'
-   }
+ if(!m.main){
+   const dangerBox=group('移除账号','移除后该账号从协作中心消失，不提供恢复；需要时重新添加账号登录即可。')
+   rowAction(btnRow(dangerBox),'从工作台移除',()=>{
+     popup('移除 '+name(id),'将关闭此标签并停止刷新，账号从协作中心移除且不提供恢复。','确认移除',async()=>{
+       await call('archive',{id});opened.delete(id)
+       if(selected===id)selected=mainId()
+       dialog.close();settingsMemberId=null;await reloadModel();await refreshSection('members')
+     },{label:'取消',fn:()=>refreshSection('members')})
+   },'danger')
  }
- paint(await call('whitelist',{id}).catch(()=>[]))
- action('添加文件夹…',async()=>paint(await call('whitelistChoose',{id})))
- const manual=input('或手动输入文件夹路径','','text',false);manual.maxLength=1024;manual.placeholder='例如 D:\\发布资源'
- action('添加路径',async()=>{
-   if(!manual.value.trim())return fail('请先填写文件夹路径')
-   paint(await call('whitelistAdd',{id,dir:manual.value.trim()}));manual.value=''
- })
- if(!m.main)action('从工作台移除',()=>{
-   popup('移除 '+name(id),'将关闭此标签并停止刷新。登录环境、备注、历史额度与密码箱记录保留，可从“已移除”恢复。','确认移除',async()=>{
-     await call('archive',{id});opened.delete(id)
-     if(selected===id)selected=mainId()
-     dialog.close();await reloadModel()
-   })
- },'danger')
-}
-function restore(){
- popup('已移除账号','恢复后仍使用原来的独立登录环境。')
- for(const m of model.members.filter(m=>m.hidden))action('恢复 · '+name(m.id),async()=>{
-   await call('restore',{id:m.id});dialog.close();await reloadModel()
- })
 }
 async function startLogin(id,auth){
  dialog.close();clearForm()
@@ -186,7 +206,7 @@ function addAccount(){
  })
 }
 function promptSave(id,alias,c){
- popup('将密码保存到安全密码箱？','muse.ai · 仅在这台电脑保存。选“仅本次登录”将不会写入密码箱。','保存并登录',async()=>{
+ popup('保存这个密码？','muse.ai · 仅在这台电脑保存。选“仅本次登录”将不会保存。','保存并登录',async()=>{
    const current=read()
    const state=await call('vault')
    if(!state.available)return fail('Windows 加密服务不可用，无法保存。')
@@ -215,10 +235,10 @@ async function entry(id,changed=false){
  const state=await call('vault')
  const login=await call('loginHint',{id})
  const saved=state.saved.includes(id)
- popup(changed?(saved?'更新密码箱里的密码？':'将新密码保存到密码箱？'):(saved?'更新登录信息':'保存登录信息'),
+ popup(changed?(saved?'更新已保存的密码？':'保存新密码？'):(saved?'更新登录信息':'保存登录信息'),
    name(id)+(changed?' · 网页提示密码已更改。请确认账号，填入刚设置的新密码。':' · 只在本机保存。'),saved?'更新密码':'保存',async()=>{
    await call('store',{id,...read()})
-   if(changed){dialog.close();notice('密码箱已更新')}else await refreshSection('vault')
+   if(changed){dialog.close();notice('已保存密码已更新')}else await refreshSection('members')
  })
  const read=accountInputs({login})
  if(changed){
@@ -371,11 +391,26 @@ async function relayPanel(embedded){
  }
  paintStatus(s)
  const statusTimer=setInterval(async()=>{
-   if(!dialog.open||!dialog.contains(status))return clearInterval(statusTimer)
+   if(!status.isConnected)return clearInterval(statusTimer)
    paintStatus(await call('relayState').catch(()=>s))
  },1200)
- const enabledRow=switchRow('relayEnabled','启用浏览器操控','关闭后立即断开中继连接，配置保留。',!s.configured||s.enabled,async()=>{})
+ const enabledRow=switchRow('relayEnabled','启用浏览器操控','拨动后点下方「保存并连接」生效；关闭后断开中继连接，配置保留。',!s.configured||s.enabled,async()=>{})
  statusBox.append(enabledRow.parentElement)
+ // 文件白名单:全局一份,对所有成员生效(不再按成员分别设置)。
+ node(root(),'h3','文件白名单','groupTitle')
+ node(root(),'small','AI 自动化上传文件时，只允许读取下列文件夹内的文件，对所有成员生效。')
+ const wlBox=node(root(),'div','','group')
+ const paintWl=list=>{
+   wlBox.replaceChildren()
+   if(!list.length)node(wlBox,'small','尚未添加文件夹','emptyRow')
+   for(const dir of list){
+     const row=node(wlBox,'div','','vaultRow')
+     const b=node(row,'b',dir);b.title=dir
+     const del=btn(row,'删除',async()=>paintWl(await call('whitelistRemove',{dir})));del.type='button'
+   }
+ }
+ paintWl(await call('whitelist').catch(()=>[]))
+ rowAction(btnRow(),'添加文件夹…',async()=>paintWl(await call('whitelistChoose')))
  // 服务器配置
  const serverBox=group('中继服务器','在你的服务器部署仓库 relay/ 里的中继程序（Node 18+，零依赖，公网建议 HTTPS 反向代理，详见 relay/README.md），再填下面三项。设备令牌只保存在本机并加密存储。')
  const url=input('服务器地址',s.url||'','text',false)
@@ -452,7 +487,7 @@ async function relayPanel(embedded){
    const label=name(members.find(m=>m.code===code).id)
    const phrase=[
      '你现在运行在「多AI协作平台」应用里。这个应用有内建浏览器，每个成员身份的登录态互相隔离。',
-     '你可以通过中继 API 操作内建浏览器：以你自己的成员身份（'+label+'，编号 '+code+'）打开网页、点击、填文字、上传该账号白名单文件夹内的文件、读页面状态、截图。发布动作默认停在发布前等我确认，不要自动发布。',
+     '你可以通过中继 API 操作内建浏览器：以你自己的成员身份（'+label+'，编号 '+code+'）打开网页、点击、填文字、上传文件白名单文件夹内的文件、读页面状态、截图。发布动作默认停在发布前等我确认，不要自动发布。',
      '中继地址：'+(url.value.trim()||'（尚未配置，请先在应用设置里填写）'),
      '设备名称/ID：'+(device.value.trim()||'default'),
      '你的控制令牌不要写在聊天明文里：请通过安全连接器录入（我会在应用设置「浏览器操控 → 控制令牌」里复制你自己的令牌，再在安全页面填写）。这把令牌只能操作你自己的身份，命令里 member 填 '+code+' 或不填。连接方式：POST 中继地址 + /command，请求头 x-relay-token 带控制令牌，JSON 体含 deviceId、member、action。常用 action：open / newTab / goto / tabs / click / fill / type / keyboard / coordinateClick / scroll / state / upload / screenshot / stopBeforePublish。click/fill 按 selector 或 text/aria-label 定位（穿透 shadow DOM），动作走真实鼠标键盘输入，默认拟人节奏，不要试图脚本注入赋值。发送/发布按钮默认拦截，停在发送前等我确认；我明确授权发送时才传 allowSend:true。',
@@ -467,33 +502,13 @@ async function relayPanel(embedded){
    notice('配置口令已复制')
    setTimeout(()=>copyBtn.textContent='复制配置口令',2000)
  },'copyPhrase')
- node(root(),'small','安全规则不变：文件上传限账号白名单；发布动作默认拦截、停在发布前等本人确认；操作写入本机日志。','emptyNote')
-}
-async function vaultPanel(embedded){
- const s=await call('vault')
- const desc=s.available?'保存的密码由当前 Windows 用户加密保护，无需主密码。':'Windows 加密服务不可用，无法保存密码。'
- if(embedded)paneHead('安全密码箱',desc)
- else popup('安全密码箱',desc)
- if(s.available){
-   const box=group()
-   for(const m of model.members){
-     const saved=s.saved.includes(m.id)
-     if(m.hidden&&!saved)continue
-     const row=node(box,'div','','vaultRow')
-     const b=node(row,'b',(m.hidden?'已移除 · ':'')+name(m.id));b.title=b.textContent
-     const add=(t,fn)=>{const a=btn(row,t,fn);a.type='button'}
-     if(!m.hidden){
-       if(saved)add('登录',()=>savedLogin(m.id))
-       add(saved?'更新':'保存',()=>entry(m.id))
-     }
-     if(saved)add('删除',()=>{
-       popup('删除这条登录信息？',name(m.id)+' · 只删除密码箱记录，保留登录状态。','删除',async()=>{
-         await call('forget',{id:m.id});await refreshSection('vault')
-       },{label:'取消',fn:()=>refreshSection('vault')})
-     })
-   }
+ node(root(),'small','安全规则不变：文件上传限文件白名单（对所有成员生效）；发布动作默认拦截、停在发布前等本人确认；操作写入本机日志。','emptyNote')
+ const soundBox=group('声音与悬浮小窗')
+ const soundRows=[['标签静音','AI 新建的标签默认静音，你自己新建的标签默认有声；之后是否出声完全由你在标签上手动决定，AI 操作不会改动你的设置。'],['悬浮小窗','AI 操作时可把浏览器窗口缩成右下角小窗（固定 16:9）；悬浮中不能接管，恢复正常窗口后才能接管。']]
+ for(const [label,desc] of soundRows){
+   const r=node(soundBox,'div','','permRow')
+   const t=node(r,'div','','permText');node(t,'b',label);node(t,'small',desc)
  }
- node(root(),'small','只保存你明确同意加入的账号密码，不读取浏览器存储。','emptyNote')
 }
 async function permissionsPanel(embedded){
  const desc='默认全部开启，关掉后立即生效（正在用麦克风/摄像头的页面需刷新）。定位还受 Windows 系统开关控制。'
@@ -519,53 +534,173 @@ async function permissionsPanel(embedded){
  }
  rowAction(btnRow(),'打开 Windows 隐私设置',()=>call('privacySettings',{page:'privacy'}))
 }
-// 设置大窗口:左侧设置项列表,右侧具体条目,点击切换不关窗口。
+// ===== 系统设置全屏页(Edge 式:左固定分类图标+标题,右分组卡片行) =====
+const SETTINGS_ICONS={
+ general:'M4 7h5m4 0h7M4 17h10m4 0h2 M13 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0 M18 17a2 2 0 1 1-4 0 2 2 0 0 1 4 0',
+ members:'M16 19a4 4 0 0 0-8 0 M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7 M19 19a3 3 0 0 0-2-2.8 M17.5 4.6a3.5 3.5 0 0 1 0 6.3',
+ download:'M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3',
+ relay:'M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 8h18 M6.5 5.5h.1 M9.5 5.5h.1 M14.5 11.5l4.5 4.5-2.6.3-1.1 2.4z',
+ vault:'M15 13a5 5 0 1 0-4-4L2 18v4h4v-3h3v-3h3z M16 7h.1',
+ permissions:'M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z M9 12l2 2 4-4',
+ about:'M12 8h.1M12 11v5 M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z',
+ shortcuts:'M3 8a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M7 10h.1M11 10h.1M15 10h.1M7 14h.1M17 14h.1M10 14h4'
+}
+async function generalPanel(){
+ paneHead('通用','协作中心的外观、窗口与启动选项。')
+ const state=await call('generalSettings').catch(()=>({theme:'system',closeAction:'quit',autoLaunch:false}))
+ const selectRow=(box,label,desc,options,value,save)=>{
+   const row=node(box,'div','','permRow')
+   const text=node(row,'div','','permText')
+   node(text,'b',label);node(text,'small',desc)
+   const sel=node(row,'select','','rowSelect generalSelect');sel.setAttribute('aria-label',label)
+   for(const [v,t] of options)node(sel,'option',t).value=v
+   sel.value=value
+   sel.onchange=async()=>{
+     const prev=value
+     sel.disabled=true
+     try{await save(sel.value);value=sel.value}
+     catch{sel.value=prev;fail('设置失败，请重试。')}
+     finally{sel.disabled=false}
+   }
+   return sel
+ }
+ const appearance=group('外观')
+ selectRow(appearance,'外观主题','浅色、深色，或跟随 Windows 系统外观；立即生效并记住。',
+   [['light','浅色'],['dark','深色'],['system','跟随系统']],state.theme,
+   async theme=>{await call('generalSetting',{key:'theme',value:theme});applyThemeAttr(theme)})
+ const winBox=group('窗口')
+ selectRow(winBox,'关闭按钮动作','点击主窗口右上角关闭按钮时：最小化到系统托盘后程序继续运行，点托盘图标可重新打开或退出；直接退出则关闭程序。',
+   [['tray','最小化到系统托盘'],['quit','直接退出程序']],state.closeAction,
+   closeAction=>call('generalSetting',{key:'closeAction',value:closeAction}))
+ const startBox=group('启动')
+ const auto=switchRow('autoLaunch','开机自启动','登录 Windows 后自动打开多AI协作平台。',!!state.autoLaunch,
+   value=>call('generalSetting',{key:'autoLaunch',value}))
+ startBox.append(auto.parentElement)
+}
+async function aboutPanel(){
+ paneHead('关于','多AI协作平台')
+ const box=group()
+ const ver=$('#appVersion').textContent||''
+ // 版本行右侧:检查更新按钮;发现新版变「更新」;点开关于即消蓝点
+ const vr=node(box,'div','','permRow')
+ const vt=node(vr,'div','','permText');node(vt,'b','版本')
+ const vdesc=node(vt,'small',ver||'未知')
+ const updBtn=btn(vr,'检查更新',null);updBtn.type='button';updBtn.className='updateBtn'
+ const updMsg=node(box,'p','','mutedText');updMsg.hidden=true
+ const paintUpdate=state=>{
+   const d=state&&state.decision
+   window.__updateState=state
+   if(typeof paintUpdateDots==='function')paintUpdateDots()
+   if(d&&d.status==='update-available'){
+     updBtn.textContent='更新到 '+d.latest;updBtn.dataset.mode='install'
+     updMsg.hidden=false;updMsg.textContent=d.message+'，点击「更新」将下载发行版并覆盖更新后重启，用户数据保留不动。'
+   }else{
+     updBtn.textContent='检查更新';updBtn.dataset.mode='check'
+     if(d&&d.message){updMsg.hidden=false;updMsg.textContent=d.message}
+   }
+ }
+ updBtn.onclick=()=>run(async()=>{
+   updBtn.disabled=true
+   try{
+     if(updBtn.dataset.mode==='install'){
+       updBtn.textContent='下载更新中…'
+       const r=await call('updateInstall')
+       updMsg.hidden=false;updMsg.textContent=(r&&r.message)||'更新未完成'
+       if(!r||!r.ok)paintUpdate(await call('updateState'))
+     }else{
+       updBtn.textContent='检查中…'
+       paintUpdate(await call('updateCheck'))
+     }
+   }finally{updBtn.disabled=false}
+ })
+ try{paintUpdate(await call('updateState'))}catch{}
+ // 点开关于页即视为已看过更新提示,蓝点移除(同一版本只提示一次)
+ call('updateSeen').then(s=>{window.__updateState=s;
+   if(typeof paintUpdateDots==='function')paintUpdateDots()}).catch(()=>{})
+ const rows=[['数据位置','账号登录态、额度记录与已保存密码保存在本机 %LOCALAPPDATA%\\MuseCollaborationLab\\v1，不随程序文件夹迁移，覆盖更新不会动它。'],['成员协作','请使用官方页面中的 Muse Network。']]
+ for(const [label,desc] of rows){
+   const r=node(box,'div','','permRow')
+   const t=node(r,'div','','permText');node(t,'b',label);node(t,'small',desc)
+ }
+}
+
+function shortcutsPanel(){
+ paneHead('快捷键','常用键盘快捷方式一览（暂不支持自定义）。')
+ const mk=(title,items)=>{const box=group(title);for(const [k,v] of items){const r=node(box,'div','','permRow');const t=node(r,'div','','permText');node(t,'b',v);node(r,'span',k,'mutedText')}}
+ mk('协作中心与工作区',[['Ctrl + Shift + A','在协作中心与工作区之间切换'],['Ctrl + J','打开下载面板'],['Ctrl + T','以当前成员新建浏览器窗口'],['Ctrl + W','关闭当前成员标签'],['Ctrl + Tab / Ctrl + Shift + Tab','切换成员标签'],['Ctrl + F','页内查找'],['协作中心内 Ctrl + F','搜索账号'],['Ctrl + + / − / 0','放大 / 缩小 / 恢复页面缩放'],['F5 / Ctrl + R','刷新']])
+ mk('内建浏览器',[['Ctrl + T / Ctrl + W','新建 / 关闭标签'],['Ctrl + 1…9','切换到对应标签（9 为最后一个）'],['Ctrl + L','定位地址栏'],['Ctrl + D','收藏当前页'],['Ctrl + H','历史记录'],['Ctrl + Shift + O','收藏'],['Alt + ← / →','后退 / 前进'],['Ctrl + Shift + T','恢复最近关闭的标签']])
+}
+
 const SETTINGS_SECTIONS=[
- ['download','下载与保存位置','默认位置与下载记录',downloadPanel],
- ['relay','浏览器操控（中继）','中继服务器与控制令牌',relayPanel],
- ['vault','安全密码箱','本机加密保存的登录信息',vaultPanel],
- ['permissions','隐私与权限','麦克风、摄像头等开关',permissionsPanel]
+ ['general','通用','外观、窗口与启动',generalPanel],
+ ['members','成员账号','登录与网站密码',membersPanel],
+ ['download','下载','保存位置与下载记录',downloadPanel],
+ ['relay','浏览器操控','中继、令牌与文件白名单',relayPanel],
+ ['permissions','隐私与权限','麦克风、摄像头等开关',permissionsPanel],
+ ['shortcuts','快捷键','常用键盘快捷方式',shortcutsPanel],
+ ['about','关于','版本与数据位置',aboutPanel]
 ]
-async function openSettings(section='download'){
+let settingsShowSeq=0
+async function openSettings(section='general'){
  settingsSection=section
- popup('设置')
- dialog.classList.add('settingsWide')
- const layout=node(fields,'div','','settingsLayout')
+ const page=$('#settingsPage'),centerSection=$('main section')
+ centerSection.hidden=true;page.hidden=false
+ page.replaceChildren()
+ const layout=node(page,'div','','settingsLayout')
  const nav=node(layout,'nav','','settingsNav')
- nav.setAttribute('aria-label','设置项')
+ nav.setAttribute('aria-label','设置分类')
+ node(nav,'h1','系统设置','settingsTitle')
+ const search=node(nav,'input','','settingsSearch')
+ search.type='search';search.placeholder='搜索设置';search.setAttribute('aria-label','搜索设置');search.autocomplete='off'
  const content=node(layout,'div','','settingsContent')
  const navBtns=new Map()
  for(const [key,label,desc] of SETTINGS_SECTIONS){
    const b=btn(nav,'',()=>showSection(key))
-   b.type='button';b.className='settingsNavItem'
-   node(b,'b',label)
-   node(b,'small',desc)
+   b.type='button';b.className='settingsNavItem';b.dataset.search=(label+' '+desc).toLowerCase()
+   const ic=node(b,'span','','settingsNavIcon')
+   ic.insertAdjacentHTML('afterbegin','<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+SETTINGS_ICONS[key]+'"/></svg>')
+   node(b,'span',label,'settingsNavLabel')
+   if(key==='about'){const dot=node(b,'span','','updateDot');dot.hidden=true;dot.setAttribute('aria-label','有新版本')}
    navBtns.set(key,b)
  }
- node(nav,'small','成员协作请使用官方页面中的 Muse Network。','settingsNavNote')
- let showSeq=0
+ search.oninput=()=>{
+   const q=search.value.trim().toLowerCase()
+   for(const b of navBtns.values())b.hidden=!!q&&!b.dataset.search.includes(q)
+ }
+ const back=btn(nav,'返回协作中心',()=>closeSettings())
+ back.type='button';back.className='settingsBack'
  async function showSection(key){
-   const seq=++showSeq
+   const seq=++settingsShowSeq
    settingsSection=key
    for(const [k,b] of navBtns){
      b.classList.toggle('selected',k===key)
      b.setAttribute('aria-current',k===key?'page':'false')
    }
-   content.replaceChildren()
-   content.scrollTop=0
+   content.replaceChildren();content.scrollTop=0
    pane=content
    const panel=SETTINGS_SECTIONS.find(([k])=>k===key)[3]
    try{await panel(true)}
-   catch{if(seq===showSeq)fail('设置页打开失败，请重试。')}
-   if(seq!==showSeq)return showSection(settingsSection)
+   catch{if(seq===settingsShowSeq)fail('设置页打开失败，请重试。')}
+   if(seq!==settingsShowSeq)return
    pane=content
  }
+ page._showSection=showSection
+ if(typeof paintUpdateDots==='function')paintUpdateDots()
  await showSection(section)
 }
-// 确认弹窗结束后回到原设置页(整窗重开设置,停在同一项)。
+function closeSettings(){
+ const page=$('#settingsPage')
+ page.hidden=true;page.replaceChildren();pane=null
+ $('main section').hidden=false
+ render()
+}
+// 确认弹窗结束后回到原设置页同一分类。
 async function refreshSection(section){
- await openSettings(section||settingsSection)
+ const page=$('#settingsPage')
+ if(page.hidden||!page._showSection)return openSettings(section||settingsSection)
+ settingsSection=section||settingsSection
+ await page._showSection(settingsSection)
 }
 async function settings(){
- await openSettings(settingsSection||'download')
+ await openSettings(settingsSection||'general')
 }

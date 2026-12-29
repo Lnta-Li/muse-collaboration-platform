@@ -1,11 +1,13 @@
 'use strict'
 const {BrowserWindow,Menu,screen}=require('electron')
 const path=require('node:path')
+const {menuWindowHeight}=require('./app-settings.cjs')
 // 菜单窗口预热复用:右键只换内容+定位+显示,不再每次新建窗口冷启动渲染进程。
-let pool=null,current=null,seq=0
+let pool=null,current=null,seq=0,menuTheme='system'
+function setTheme(t){menuTheme=['light','dark','system'].includes(t)?t:'system'}
 function ensureMenu(owner){
  if(pool&&!pool.win.isDestroyed())return pool
- const win=new BrowserWindow({parent:owner&&!owner.isDestroyed()?owner:undefined,frame:false,transparent:true,show:false,
+ const win=new BrowserWindow({parent:owner&&!owner.isDestroyed()?owner:undefined,frame:false,transparent:true,backgroundColor:'#00000000',show:false,
   resizable:false,skipTaskbar:true,hasShadow:false,width:274,height:120,webPreferences:{sandbox:true,contextIsolation:true,
    nodeIntegration:false,backgroundThrottling:false,partition:'local-menu',preload:path.join(__dirname,'menu-preload.cjs')}})
  const entry={win,ready:false,failed:false}
@@ -35,11 +37,13 @@ function popup(owner,target,items){
  if(current)current.dismiss()
  const point=screen.getCursorScreenPoint()
  const area=screen.getDisplayNearestPoint(point).workArea
- const width=Math.min(area.width,274)
- const height=Math.min(area.height,34+items.reduce((n,i)=>n+(i.type==='separator'?11:35),0))
+ const width=Math.min(area.width,278)
+ // 高度按内容全量计算(公式与 menu.html 盒模型对齐),不钳制到工作区高度:
+ // 钳制会让 main 内容溢出并出现滚动条。项数再多也整菜单展开,顶边贴工作区顶。
+ const height=menuWindowHeight(items)
  const clamp=(v,start,end)=>Math.max(start,Math.min(v,end))
- const x=clamp(point.x-9,area.x,area.x+area.width-width)
- const y=clamp(point.y-9,area.y,area.y+area.height-height)
+ const x=clamp(point.x-11,area.x,area.x+area.width-width)
+ const y=height>=area.height?area.y:clamp(point.y-11,area.y,area.y+area.height-height)
  const original=target.getURL()
  const valid=()=>!owner.isDestroyed()&&!target.isDestroyed()&&original===target.getURL()
  const entry=ensureMenu(owner)
@@ -66,7 +70,7 @@ function popup(owner,target,items){
  }
  session.send=()=>{
    if(current!==session||entry.win.isDestroyed())return
-   entry.win.webContents.send('show-items',{token:session.token,
+   entry.win.webContents.send('show-items',{token:session.token,theme:menuTheme,
     items:items.map(({type,label,enabled,accelerator})=>({type,label,enabled,accelerator}))})
  }
  session.show=()=>{
@@ -90,4 +94,4 @@ function popup(owner,target,items){
  if(entry.ready)session.send()
  else if(entry.failed)session.fallback()
 }
-module.exports={popup,warmup}
+module.exports={popup,warmup,setTheme}

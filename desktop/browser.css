@@ -102,3 +102,6 @@ body.ai-locked .tab{pointer-events:auto}
  -webkit-mask-composite:xor;mask-composite:exclude;
  animation:aiFxMove 2.6s linear infinite;filter:drop-shadow(0 0 10px rgba(5,104,221,.75))}
 @keyframes aiFxMove{0%{background-position:0% 50%}100%{background-position:300% 50%}}
+
+:root[data-theme=light]{color-scheme:light;--paper:#f3f3f3;--sheet:#fff;--bar:#fff;--text:#1b1b1b;--muted:#5d5d5d;--border:#d1d1d1;--hover:#e6e6e6;--tint:#e6f0fd;--accent:#0568dd;--button:#0568dd;--tabbar:#dee1e6;--tabhover:#e9ebef}
+:root[data-theme=dark]{color-scheme:dark;--paper:#202020;--sheet:#2b2b2b;--bar:#2b2b2b;--text:#f3f3f3;--muted:#c8c8c8;--border:#4a4a4a;--hover:#3d3d3d;--tint:#1d3352;--accent:#7ab5f5;--button:#0a74e8;--tabbar:#1c1c1c;--tabhover:#262626}

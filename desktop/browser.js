@@ -174,6 +174,7 @@ function renderFavs(list){
  }
 }
 browser.status(s=>{
+ if(s.theme==='light'||s.theme==='dark')document.documentElement.dataset.theme=s.theme;else if(s.theme==='system')delete document.documentElement.dataset.theme
  if(s.tabs){tabs=s.tabs;activeTabId=s.activeTabId;renderTabs()}
  if(s.url!==undefined){
   address=s.url

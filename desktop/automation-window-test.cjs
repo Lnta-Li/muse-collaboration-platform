@@ -400,14 +400,14 @@ ok('download settings page still reachable from settings/menu, not from badge',(
   const st=fs.readFileSync(path.join(__dirname,'settings.js'),'utf8')
   const wb=fs.readFileSync(path.join(__dirname,'workbench.cjs'),'utf8')
   assert.match(ws,/k==='downloadSettings'[\s\S]{0,200}openSettings\('download'\)/)
-  assert.match(st,/\['download','下载与保存位置'/)
+  assert.match(st,/\['download','下载','保存位置与下载记录',downloadPanel\]/)
   assert.match(wb,/下载与保存位置[\s\S]{0,120}focus:'downloadSettings'/)})
 ok('download badge blue only while downloading or unseen, neutral otherwise',()=>{
   const fs=require('node:fs'),path=require('node:path')
   const css=fs.readFileSync(path.join(__dirname,'workspace.css'),'utf8')
   const st=fs.readFileSync(path.join(__dirname,'settings.js'),'utf8')
   assert.doesNotMatch(css,/#downloadBadge\{color:var\(--accent\)\}/)
-  assert.match(css,/#downloadBadge\.ongoing,#downloadBadge\.unseen\{color:var\(--accent\)\}/)
+  assert.match(css,/#downloads\.ongoing,#downloads\.unseen,#downloadBadge\.ongoing,#downloadBadge\.unseen\{color:var\(--accent\)\}/)
   assert.match(st,/downloadUnseen/)
   assert.match(st,/function markDownloadsSeen\(memberId\)/)
   // 按钮只在当前成员有下载记录且不在协作中心时出现
@@ -548,7 +548,7 @@ ok('restore/zoom wiring: unified relayout on restore/show/present/mode, no origi
   assert.match(wb,/if\(entry\.floatWin\.isMinimized\(\)\)return false/) // fitBrowser 最小化守卫
   assert.match(wb,/function applyTabZoom\(entry,tab\)/)
   assert.match(wb,/winPolicy\.zoomTarget/)
-  assert.match(wb,/wc\.on\('did-finish-load',\(\)=>applyTabZoom\(tab\.entry,tab\)\)/)
+  assert.match(wb,/wc\.on\('did-finish-load',\(\)=>\{applyTabZoom\(tab\.entry,tab\);applyTabFloatCss\(tab\.entry,tab,true\)\}\)/)
   assert.doesNotMatch(wb,/tab\.view\.webContents\.setZoomFactor\(tab\.frontZoom\)/) // 关闭标签不再写 origin zoom
   assert.doesNotMatch(wb,/tab\.frontZoom=null/)}) // frontZoom 永不清掉
 ok('menu icons: reload/sound/mute mapped, unknown label never link icon',()=>{
@@ -644,7 +644,7 @@ function fakePage(){
       walk(base===documentStub?body:base);let i=0
       return {nextNode:()=>nodes[i++]||null}}}
   body._root=documentStub
-  const sandbox={document:documentStub,innerWidth:1280,innerHeight:900,scrollX:0,scrollY:0,
+  const sandbox={document:documentStub,innerWidth:1280,innerHeight:900,devicePixelRatio:1,scrollX:0,scrollY:0,
     location:{href:'https://example.com/'},devicePixelRatio:1,
     getComputedStyle:e=>({visibility:e.attrs._visibility||'visible',
       display:e.attrs._display||'block',opacity:e.attrs._opacity||'1',
@@ -788,6 +788,276 @@ ok('help documents activatable placeholder flow and anchor errors',()=>{
   assert.match(h.actions.click,/input_not_activated/)
   assert.match(h.actions.click,/invalid_selector/)})
 
+// ---- 小红书创作中心:内层滚动容器 / 遮挡偏移 / 白屏(纯逻辑)----
+ok('scroll inner-container params parse, conflicts rejected, old params compatible',()=>{
+  assert.equal(core.parseScroll({container:'largest',deltaY:800}).container,'largest')
+  assert.equal(core.parseScroll({container:'page',deltaY:800}).container,'page')
+  const edge=core.parseScroll({targetSelector:'input[placeholder*="标题"]',to:'top'})
+  assert.equal(edge.mode,'edge');assert.equal(edge.to,'top')
+  assert.equal(edge.targetSelector,'input[placeholder*="标题"]')
+  assert.equal(core.parseScroll({targetText:'填写标题',deltaY:-400}).targetText,'填写标题')
+  const at=core.parseScroll({atX:600,atY:400,deltaY:-600})
+  assert.equal(at.atX,600);assert.equal(at.atY,400)
+  assert.equal(core.parseScroll({deltaY:600}).container,null) // 旧调用不变
+  assert.equal(core.parseScroll({}).deltaY,600)
+  for(const bad of [{selector:'.feed',container:'largest',deltaY:1},
+    {text:'评论区',targetText:'标题',deltaY:1},{atX:100,deltaY:1},
+    {atX:-1,atY:10,deltaY:1},{container:'biggest',deltaY:1},
+    {to:'middle'},{to:'top',deltaY:100},{to:'top',direction:'up'},
+    {container:'largest',atX:1,atY:2,deltaY:1}]){
+    try{core.parseScroll(bad);assert.fail('should throw '+JSON.stringify(bad))}
+    catch(e){assert.equal(e.code,'invalid_params');assert.ok(e.expected.examples.length)}}})
+ok('planReveal shifts center out from under sticky header / bottom bar',()=>{
+  // 标题中心 y=80 被 0..100 粘性头盖住:向下移出(向上滚,deltaY 为负)
+  const under=core.planReveal({rect:{x:200,y:60,width:600,height:40},
+    viewport:{width:1280,height:900},occluderRect:{x:0,y:0,width:1280,height:100}})
+  assert.equal(under.direction,'below');assert.equal(under.desiredCenter.y,112)
+  assert.equal(under.scrollDeltaY,80-112)
+  // 底栏遮挡:向上移出(向下滚)
+  const bottom=core.planReveal({rect:{x:200,y:830,width:600,height:40},
+    viewport:{width:1280,height:900},occluderRect:{x:0,y:820,width:1280,height:80}})
+  assert.equal(bottom.direction,'above');assert.ok(bottom.scrollDeltaY>0)
+  // 中心在视口下方:滚到视口内
+  const belowVp=core.planReveal({rect:{x:200,y:1200,width:600,height:40},
+    viewport:{width:1280,height:900}})
+  assert.ok(belowVp.scrollDeltaY>0);assert.ok(belowVp.desiredCenter.y<900)
+  // 滚不动的方向可避开换边;全屏遮挡报 blocked 不乱滚
+  const avoid=core.planReveal({rect:{x:200,y:60,width:600,height:40},
+    viewport:{width:1280,height:900},occluderRect:{x:0,y:0,width:1280,height:100},
+    avoidDirections:['below']})
+  assert.notEqual(avoid.direction,'below')
+  const blocked=core.planReveal({rect:{x:200,y:400,width:600,height:40},
+    viewport:{width:1280,height:900},occluderRect:{x:0,y:0,width:1280,height:900}})
+  assert.equal(blocked.blocked,true);assert.equal(blocked.scrollDeltaY,0)})
+ok('judgeBlankPage: white screen only when loaded and near-empty',()=>{
+  assert.equal(core.judgeBlankPage({readyState:'complete',textLength:0,
+    elementCount:3,interactiveCount:0,mediaCount:0}).blank,true)
+  assert.equal(core.judgeBlankPage({readyState:'complete',textLength:0,
+    elementCount:30,interactiveCount:0,mediaCount:0}).blank,true)
+  assert.equal(core.judgeBlankPage({readyState:'loading',textLength:0,
+    elementCount:3,interactiveCount:0,mediaCount:0}).blank,false)
+  assert.equal(core.judgeBlankPage({readyState:'complete',textLength:120,
+    elementCount:300,interactiveCount:20,mediaCount:0}).blank,false)
+  // 极简登录页/视频画布页不误判白屏,不误重载
+  assert.equal(core.judgeBlankPage({readyState:'complete',textLength:2,
+    elementCount:8,interactiveCount:2,mediaCount:0}).blank,false)
+  assert.equal(core.judgeBlankPage({readyState:'complete',textLength:0,
+    elementCount:5,interactiveCount:0,mediaCount:1}).blank,false)
+  assert.equal(core.judgeBlankPage({}).unknown,true)
+  assert.equal(core.judgeBlankPage(null).blank,false)})
+ok('scrollable containers ranked by visible area, non-scrollable filtered',()=>{
+  const mk=(w,h,sh,ch,oy)=>({rect:{x:0,y:0,width:w,height:h},
+    scrollHeight:sh,clientHeight:ch,scrollWidth:w,clientWidth:w,overflowY:oy,overflowX:'visible'})
+  const ranked=core.rankScrollableContainers([
+    mk(200,700,1200,700,'auto'),mk(880,700,2400,700,'auto'),
+    mk(1000,800,800,800,'auto'),           // 无溢出
+    mk(1000,800,3000,800,'visible'),       // overflow visible 不滚
+    mk(300,400,900,400,'hidden')],8)       // hidden 可编程滚动
+  assert.equal(ranked.length,3)
+  assert.equal(ranked[0].rect.width,880)
+  assert.equal(core.isScrollableMetrics(mk(100,100,500,100,'scroll')),true)
+  assert.equal(core.isScrollableMetrics(null),false)})
+ok('help documents inner-container scroll, occlusion reveal, blank page',()=>{
+  const h=core.helpDoc()
+  assert.match(JSON.stringify(h.actions.scroll),/largest/)
+  assert.match(JSON.stringify(h.actions.scroll),/targetSelector/)
+  assert.match(h.actions.state,/scrollableContainers/)
+  assert.match(h.actions.state,/occluded/)
+  assert.match(h.actions.open,/blank_page/)
+  assert.match(h.actions.goto,/blank_page/)})
+
+// ---- pageScript 假 DOM:创作中心式内层容器 + 粘性头遮挡标题 ----
+function creatorFakeDom(){
+  const {pageScript}=require('./automation.cjs')
+  const vm=require('node:vm')
+  class El{
+    constructor(tag,attrs={},rect={x:0,y:0,width:100,height:40}){
+      this.tagName=tag.toUpperCase();this.attrs=attrs;this.children=[]
+      this.parentElement=null;this._rect={...rect};this.shadowRoot=null
+      this._text=attrs._text||'';this.isContentEditable=false
+      this.disabled=false;this.title='';this.placeholder=attrs.placeholder||''
+      this.value='';this.className=attrs.class||'';this.id=attrs.id||''
+      this.clientHeight=attrs.clientHeight||rect.height
+      this.clientWidth=attrs.clientWidth||rect.width
+      this.scrollHeight=attrs.scrollHeight||rect.height
+      this.scrollWidth=attrs.scrollWidth||rect.width
+      this.scrollTop=0;this.scrollLeft=0;this._style=attrs._style||null}
+    get textContent(){return this._text+this.children.map(c=>c.textContent).join('')}
+    get childElementCount(){return this.children.length}
+    getAttribute(k){return k in this.attrs?String(this.attrs[k]):null}
+    getBoundingClientRect(){const r=this._rect
+      return {...r,left:r.x,top:r.y,right:r.x+r.width,bottom:r.y+r.height}}
+    append(c){c.parentElement=this;this.children.push(c);return c}
+    getRootNode(){return documentStub}
+    querySelectorAll(sel){const out=[];const walk=e=>{for(const c of e.children){
+      if(matchSel(c,sel))out.push(c);walk(c)}};walk(this);return out}
+    querySelector(sel){return this.querySelectorAll(sel)[0]||null}
+    contains(e){let cur=e;while(cur){if(cur===this)return true;cur=cur.parentElement}return false}
+    scrollIntoView(){} // 原生居中在假 DOM 无布局,靠 reveal 逐层手动居中
+    scrollTo(o){if(o&&o.top!=null)this.scrollTop=o.top;if(o&&o.left!=null)this.scrollLeft=o.left}
+    scrollBy(o){this.scrollTop+=(o&&o.top)||0;this.scrollLeft+=(o&&o.left)||0}}
+  function matchSimple(e,sel){
+    sel=sel.trim()
+    const notM=sel.match(/:not\(\[([^\]=]+)="([^"]*)"\]\)/)
+    if(notM){if(e.getAttribute(notM[1])===notM[2])return false;sel=sel.replace(notM[0],'')}
+    if(sel==='*')return true
+    const m=sel.match(/^([a-zA-Z][\w-]*)?((?:[.#][\w-]+|\[[^\]]+\])*)$/);if(!m)return false
+    if(m[1]&&e.tagName!==m[1].toUpperCase())return false
+    for(const cm of (m[2]||'').matchAll(/\.([\w-]+)/g))
+      if(!String(e.className).split(/\s+/).includes(cm[1]))return false
+    for(const im of (m[2]||'').matchAll(/#([\w-]+)/g))if(e.id!==im[1])return false
+    for(const am of (m[2]||'').matchAll(/\[([^\]=*]+)(?:([*]?=)"([^"]*)")?\]/g)){
+      const v=e.getAttribute(am[1]);if(v==null)return false
+      if(am[3]!=null){if(am[2]==='*='?!v.includes(am[3]):v!==am[3])return false}}
+    return true}
+  const matchSel=(e,sel)=>sel.split(',').some(part=>matchSimple(e,part))
+  const body=new El('body',{},{x:0,y:0,width:1280,height:900})
+  const header=body.append(new El('div',{class:'topbar'},{x:0,y:0,width:1280,height:64}))
+  const side=body.append(new El('div',{class:'side-scroll',
+    clientHeight:700,scrollHeight:1200,_style:{overflowY:'auto',overflowX:'visible'}},
+    {x:0,y:64,width:180,height:700}))
+  const feed=body.append(new El('div',{class:'feed-scroll',
+    clientHeight:700,scrollHeight:2400,_style:{overflowY:'auto',overflowX:'visible'}},
+    {x:200,y:64,width:880,height:700}))
+  const title=feed.append(new El('input',{placeholder:'填写标题会有更多赞哦'},
+    {x:260,y:800,width:600,height:40}))
+  // 内层容器滚动带动标题 rect(内容坐标固定,视口坐标随 scrollTop 变)
+  let feedTop=0
+  Object.defineProperty(feed,'scrollTop',{get:()=>feedTop,
+    set:v=>{feedTop=Math.max(0,Math.min(1700,v));title._rect.y=800-feedTop}})
+  const documentStub={body,documentElement:body,title:'创作中心',readyState:'complete',
+    activeElement:body,querySelectorAll:sel=>body.querySelectorAll(sel),
+    querySelector:sel=>body.querySelector(sel),
+    elementFromPoint:(x,y)=>{
+      if(y<=64)return header
+      if(x<180&&y>=64&&y<=764)return side
+      const tr=title.getBoundingClientRect()
+      if(x>=tr.left&&x<=tr.right&&y>=tr.top&&y<=tr.bottom
+        &&y>=64&&y<=764)return title
+      if(x>=200&&x<=1080&&y>=64&&y<=764)return feed
+      return body},
+    createTreeWalker:()=>({nextNode:()=>null})}
+  const sandbox={document:documentStub,innerWidth:1280,innerHeight:900,devicePixelRatio:1,
+    scrollX:0,scrollY:0,location:{href:'https://creator.example.com/publish'},
+    getComputedStyle:e=>({visibility:'visible',display:'block',opacity:'1',
+      cursor:'auto',overflowY:'visible',overflowX:'visible',...(e&&e._style||{})}),
+    NodeFilter:{SHOW_TEXT:4}}
+  sandbox.window={scrollBy:(x,y)=>{sandbox.scrollX+=x;sandbox.scrollY+=y},
+    scrollTo:(o)=>{sandbox.scrollX=(o&&o.left)||0;sandbox.scrollY=(o&&o.top)||0}}
+  return {run:(kind,arg)=>vm.runInNewContext(pageScript(kind,arg),sandbox),
+    feed,side,title,header}}
+ok('reveal scrolls nested inner container to clipped title, rechecks hit',()=>{
+  const dom=creatorFakeDom()
+  // 标题 rect 在视口内(y=800<900)但被内层容器裁剪(容器底 764):
+  // 旧逻辑 inViewport 就跳过滚动;新 reveal 逐层居中到容器中心
+  const loc=dom.run('locate',{text:'填写标题',scrollIntoView:true})
+  assert.equal(loc.ok,true,JSON.stringify(loc).slice(0,400))
+  assert.equal(loc.occluded,false);assert.equal(loc.centerInViewport,true)
+  assert.ok(loc.reveal.attempts.some(a=>a.step==='center-in-ancestor'
+    &&a.selector==='div.feed-scroll'),JSON.stringify(loc.reveal))
+  assert.ok(dom.feed.scrollTop>0)
+  assert.ok(loc.rect.y>=64&&loc.rect.y+loc.rect.height<=764)})
+ok('reveal shifts scroll offset so sticky header no longer covers title',()=>{
+  const dom=creatorFakeDom()
+  dom.feed.scrollTop=756 // 标题中心 y=64,正被粘性头(0..64)盖住
+  const loc=dom.run('locate',{text:'填写标题',scrollIntoView:true})
+  assert.equal(loc.ok,true,JSON.stringify(loc).slice(0,400))
+  assert.equal(loc.occluded,false,JSON.stringify(loc.reveal))
+  assert.ok(loc.reveal.attempts.some(a=>a.step==='occlusion-shift'
+    &&a.direction==='below'),JSON.stringify(loc.reveal))
+  assert.ok(loc.rect.y+loc.rect.height/2>64)})
+ok('state exposes scrollable containers; scroll resolves anchor/largest/at-point',()=>{
+  const dom=creatorFakeDom()
+  const st=dom.run('state',{})
+  assert.ok(Array.isArray(st.scrollableContainers))
+  assert.equal(st.scrollableContainers[0].selector,'div.feed-scroll')
+  assert.equal(st.scrollableContainers[0].scrollHeight,2400)
+  assert.equal(st.scrollableContainers[0].clientHeight,700)
+  assert.equal(st.scrollableContainers[0].canScrollDown,true)
+  assert.ok(st.content);assert.equal(st.blankPage,false)
+  // 锚点(标题输入框) -> 最近可滚祖先,滚到顶
+  dom.feed.scrollTop=744
+  const edge=dom.run('scrollTo',{targetSelector:'input[placeholder*="标题"]',
+    mode:'edge',to:'top',behavior:'auto'})
+  assert.equal(edge.found,true);assert.equal(edge.resolvedFrom,'anchor-ancestor')
+  assert.equal(dom.feed.scrollTop,0)
+  // 最大内层容器
+  const largest=dom.run('scrollTo',{container:'largest',mode:'delta',
+    deltaX:0,deltaY:300,behavior:'auto'})
+  assert.equal(largest.resolvedFrom,'largest-inner-container')
+  assert.equal(dom.feed.scrollTop,300)
+  // 视口点下容器(侧栏)
+  const at=dom.run('scrollInfo',{atX:90,atY:400})
+  assert.equal(at.resolvedFrom,'at-point')
+  assert.equal(at.target.selector,'div.side-scroll')
+  // selector 命中不可滚元素本身 -> 解析祖先,不静默无动作
+  const anc=dom.run('scrollInfo',{selector:'input[placeholder*="标题"]'})
+  assert.equal(anc.resolvedFrom,'ancestor')
+  assert.equal(anc.target.selector,'div.feed-scroll')})
+
+// ---- 执行器:白屏重载一次 / blank_page / 遮挡结构化报错 ----
+async function blankExecutorTests(){
+  const {createExecutor}=require('./automation.cjs')
+  const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+  const home=fs.mkdtempSync(path.join(os.tmpdir(),'auto-blank-'))
+  const page={blank:true,recover:true,reloads:0,occluded:false}
+  const wc={isLoading:()=>false,isDestroyed:()=>false,
+    getURL:()=>'https://creator.example.com/publish',getTitle:()=>'创作中心',
+    getZoomFactor:()=>1,
+    reload:()=>{page.reloads++;if(page.recover)page.blank=false},
+    debugger:{isAttached:()=>true,sendCommand:async()=>({})},
+    executeJavaScript:async script=>{
+      const kind=(script.match(/const kind="(\w+)"/)||[])[1]
+      if(kind==='contentProbe')return page.blank
+        ?{readyState:'complete',textLength:0,elementCount:3,interactiveCount:0,mediaCount:0}
+        :{readyState:'complete',textLength:500,elementCount:300,interactiveCount:20,mediaCount:2}
+      if(kind==='locate')return {ok:true,tag:'INPUT',text:'',aria:'',role:'',
+        editable:true,placeholder:'填写标题',value:'',rawValue:'',
+        placeholderOnly:false,visible:true,occluded:page.occluded,
+        ...(page.occluded?{occluder:{tag:'DIV',descriptor:'div.topbar',
+          selector:'div.topbar',rect:{x:0,y:0,width:1280,height:64}},
+          reveal:{attempts:[{step:'occlusion-shift',direction:'below'}],
+            occluded:true}}:{}),
+        rect:{x:260,y:40,width:600,height:40},inViewport:true,
+        centerInViewport:true,inShadow:false,score:100,matchedField:'placeholder',
+        candidates:[{index:0,score:100,tag:'INPUT',occluded:page.occluded,
+          rect:{x:260,y:40,width:600,height:40},inViewport:true,
+          centerInViewport:true,visible:true}]}
+      if(kind==='viewport')return {viewport:{width:1280,height:900,
+        devicePixelRatio:1,scrollX:0,scrollY:0}}
+      return {ok:true}}}
+  const tab={id:'tab1',view:{webContents:wc}}
+  const entry={mode:'front',activeTabId:'tab1',
+    win:{isDestroyed:()=>false,isMinimized:()=>false,isVisible:()=>true},
+    activateTab:()=>{},closeTab:()=>true,navigateTab:()=>true}
+  const execute=createExecutor({home,getMember:()=>({id:'m1',code:'B',fileWhitelist:[]}),
+    openEntry:()=>({entry,tab,isNew:true}),resolveTab:()=>({entry,tab}),
+    listTabs:()=>[{tabId:'tab1',active:true}],log:()=>{},isPaused:()=>false})
+  // 首开白屏 -> 自动重载一次 -> 内容出现,报 ok 且说明 reloaded
+  const open=await execute({member:'B',action:'open',
+    url:'https://creator.example.com/publish',human:false,waitContentMs:300})
+  assert.equal(open.ok,true,JSON.stringify(open).slice(0,300))
+  assert.equal(open.content.reloaded,true);assert.equal(open.content.blank,false)
+  assert.equal(page.reloads,1)
+  n++;console.log('PASS executor open white screen reloads once and recovers')
+  // 重载仍白屏 -> blank_page 结构化报错,不假报成功
+  page.blank=true;page.recover=false
+  const goto=await execute({member:'B',action:'goto',
+    url:'https://creator.example.com/publish',human:false,waitContentMs:300})
+  assert.equal(goto.ok,false);assert.equal(goto.code,'blank_page')
+  assert.equal(goto.retryable,true);assert.match(goto.hint,/homepage/)
+  assert.equal(goto.content.reloaded,true);assert.equal(page.reloads,2)
+  n++;console.log('PASS executor goto still blank reports blank_page retryable')
+  // 遮挡仍在 -> occluded 带 occluder/reveal,不盲打
+  page.blank=false;page.occluded=true
+  const typed=await execute({member:'B',action:'type',text:'填写标题',
+    value:'你好',human:false})
+  assert.equal(typed.ok,false);assert.equal(typed.code,'occluded')
+  assert.equal(typed.occluder.descriptor,'div.topbar')
+  assert.ok(typed.reveal.attempts.length);assert.equal(typed.retryable,true)
+  n++;console.log('PASS executor type occluded carries occluder and reveal attempts')
+  fs.rmSync(home,{recursive:true,force:true})}
+
 async function lazyExecutorTests(){
   const {createExecutor}=require('./automation.cjs')
   const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
@@ -875,5 +1145,167 @@ async function lazyExecutorTests(){
    const fp=path2.join(__dirname,'assets',f)
    assert.ok(fs2.existsSync(fp)&&fs2.statSync(fp).size>500,'cursor asset '+f)}
  n++;console.log('PASS ai cursor blue arrow 30px hotspot+ripple+assets')}
+{const fs2=require('fs'),path2=require('path')
+ const html=fs2.readFileSync(path2.join(__dirname,'workspace.html'),'utf8')
+ assert.ok(html.includes('#0082FB')&&html.includes('paint0_linear_454_562'),'top-left official Muse M icon')
+ assert.ok(!html.includes('viewBox="0 0 28 28"'),'old grid+sparkle logo removed')
+ const asset=path2.join(__dirname,'assets','muse-icon.svg')
+ assert.ok(fs2.existsSync(asset)&&fs2.readFileSync(asset,'utf8').includes('#0082FB'),'muse-icon.svg asset saved')
+ n++;console.log('PASS top-left official Muse icon (in-app only)')}
 
-executorTests().then(lazyExecutorTests).then(()=>{console.log(`ALL PASS (${n})`)}).catch(e=>{console.error(e);process.exit(1)})
+
+// ---- V1.7.17:通用设置/全局白名单/菜单高度纯逻辑 ----
+{const fs2=require('fs'),path2=require('path')
+ const gs=require('./app-settings.cjs')
+ // 默认保持旧行为:跟随系统、关闭直接退出、不自启;非法值回退默认,手动选择不被覆盖
+ assert.deepEqual(gs.normalizeGeneral(null),{theme:'system',closeAction:'quit',autoLaunch:false})
+ assert.deepEqual(gs.normalizeGeneral({theme:'dark',closeAction:'tray',autoLaunch:true}),{theme:'dark',closeAction:'tray',autoLaunch:true})
+ assert.deepEqual(gs.normalizeGeneral({theme:'blue',closeAction:'hide',autoLaunch:'yes'}),{theme:'system',closeAction:'quit',autoLaunch:false})
+ assert.equal(gs.setGeneral({theme:'dark',closeAction:'tray',autoLaunch:true},'theme','light').closeAction,'tray')
+ assert.throws(()=>gs.setGeneral(null,'theme','blue'))
+ assert.throws(()=>gs.setGeneral(null,'unknown',1))
+ n++;console.log('PASS general settings defaults preserve old behavior + validation')
+ // 白名单迁移:多成员并集、大小写/尾斜杠去重、保留首次写法
+ assert.deepEqual(gs.unionWhitelist([['D:\\发布资源','E:\\素材'],['d:\\发布资源\\','F:\\视频'],[],null,['  E:\\素材  ']]),
+   ['D:\\发布资源','E:\\素材','F:\\视频'])
+ assert.deepEqual(gs.cleanWhitelist('nope'),[])
+ assert.deepEqual(gs.cleanWhitelist([123,'','  ']),[])
+ n++;console.log('PASS whitelist migration union+dedupe')
+ // 菜单高度公式与 menu.html 盒模型对齐:chrome 52(38 margin+12 padding+2 border),项 35/分隔 11
+ assert.equal(gs.menuWindowHeight([{label:'后退'},{label:'前进'},{label:'刷新'},{type:'separator'},{label:'全选'}]),52+35*4+11)
+ assert.equal(gs.menuWindowHeight(Array.from({length:20},()=>({label:'x'}))),52+700)
+ const menuHtml=fs2.readFileSync(path2.join(__dirname,'menu.html'),'utf8')
+ assert.ok(!menuHtml.includes('overflow:auto')&&!menuHtml.includes('max-height'),'menu never scrolls')
+ const menuCjs=fs2.readFileSync(path2.join(__dirname,'menu.cjs'),'utf8')
+ assert.ok(menuCjs.includes('menuWindowHeight(items)'),'menu height from shared formula')
+ assert.ok(!menuCjs.includes('Math.min(area.height'),'menu height not clamped to work area')
+ n++;console.log('PASS context menu height fits content, no scrollbar/clamp')
+ // 设置 UI 静态断言:手动路径已删、白名单不在成员账号、通用新项齐全、快捷键含原 4 项
+ const settings=fs2.readFileSync(path2.join(__dirname,'settings.js'),'utf8')
+ assert.ok(!settings.includes('手动输入文件夹路径')&&!settings.includes('添加路径')&&!settings.includes('whitelistAdd'),'manual path input removed')
+ assert.ok(!settings.includes('成员卡片尺寸'),'card size setting removed')
+ const membersPart=settings.slice(settings.indexOf('async function membersPanel'),settings.indexOf('async function startLogin'))
+ assert.ok(!membersPart.includes('文件白名单'),'whitelist not in members panel')
+ const relayPart=settings.slice(settings.indexOf('async function relayPanel'),settings.indexOf('async function permissionsPanel'))
+ assert.ok(relayPart.includes('文件白名单')&&relayPart.includes('对所有成员生效')&&relayPart.includes('添加文件夹…'),'global whitelist in browser control')
+ const generalPart=settings.slice(settings.indexOf('async function generalPanel'),settings.indexOf('async function aboutPanel'))
+ for(const t of ['外观主题','浅色','深色','跟随系统','关闭按钮动作','最小化到系统托盘','直接退出程序','开机自启动'])
+   assert.ok(generalPart.includes(t),'general has '+t)
+ assert.ok(!generalPart.includes('快捷方式'),'shortcuts section removed from general')
+ const shortcutsPart=settings.slice(settings.indexOf('function shortcutsPanel'),settings.indexOf('const SETTINGS_SECTIONS'))
+ for(const t of ['在协作中心与工作区之间切换','打开下载面板','页内查找','搜索账号'])
+   assert.ok(shortcutsPart.includes(t),'shortcuts has '+t)
+ n++;console.log('PASS settings UI structure (whitelist moved, manual path gone, general redo)')
+}
+// 全局白名单对任意成员生效:成员自身旧字段为空,文件在全局目录内不报 file_outside_whitelist
+async function globalWhitelistTests(){
+ const fs2=require('fs'),os=require('os'),path2=require('path')
+ const {createExecutor}=require('./automation.cjs')
+ const home=fs2.mkdtempSync(path2.join(os.tmpdir(),'wl-home-'))
+ const allowed=fs2.mkdtempSync(path2.join(os.tmpdir(),'wl-allowed-'))
+ const outside=fs2.mkdtempSync(path2.join(os.tmpdir(),'wl-outside-'))
+ const inFile=path2.join(allowed,'a.png'),outFile=path2.join(outside,'b.png')
+ fs2.writeFileSync(inFile,'x');fs2.writeFileSync(outFile,'x')
+ for(const code of ['MAIN','B','C']){
+   const execute=createExecutor({home,getMember:()=>({id:'m-'+code,code,fileWhitelist:[]}),
+     getWhitelist:()=>[allowed],openEntry:()=>null,resolveTab:()=>null,listTabs:()=>[],log:()=>{},isPaused:()=>false})
+   const okRes=await execute({member:code,action:'upload',files:[inFile],human:false})
+   assert.notEqual(okRes.code,'file_outside_whitelist','global whitelist applies to '+code+': '+JSON.stringify(okRes))
+   const badRes=await execute({member:code,action:'upload',files:[outFile],human:false})
+   assert.equal(badRes.code,'file_outside_whitelist','outside still blocked for '+code)
+ }
+ fs2.rmSync(home,{recursive:true,force:true});fs2.rmSync(allowed,{recursive:true,force:true});fs2.rmSync(outside,{recursive:true,force:true})
+ n++;console.log('PASS global whitelist applies to any member, outside blocked')
+}
+
+// ---- V1.7.18:坐标映射/frame 选择/悬浮滚动条/密码箱合并/输入字体/弹窗阴影 ----
+{const fs2=require('fs'),path2=require('path')
+ const core=require('./automation-core.cjs')
+ // 截图像素 -> CSS:图片宽高推导(maxBytes 缩放后仍准),不依赖预估 scale
+ let p=core.toViewportPoint({x:800,y:500,coordinateSpace:'screenshot',screenshotWidth:1600,screenshotHeight:1000},
+   {viewportWidth:1280,viewportHeight:800})
+ assert.deepEqual([p.x,p.y],[640,400],'screenshot px via image size')
+ // 降级裁剪:图片只覆盖子区域,偏移计入
+ p=core.toViewportPoint({x:320,y:200,coordinateSpace:'screenshot',screenshotWidth:640,screenshotHeight:400,
+   screenshotClip:{x:100,y:50,width:1280,height:800}},{viewportWidth:1600,viewportHeight:900})
+ assert.deepEqual([p.x,p.y],[740,450],'screenshot clip origin offset')
+ // 悬浮 zoom 0.5:视口 CSS 2048,截图 1024px,点图中心=视口中心
+ p=core.toViewportPoint({x:512,y:288,coordinateSpace:'screenshot',screenshotWidth:1024,screenshotHeight:576},
+   {viewportWidth:2048,viewportHeight:1152})
+ assert.deepEqual([p.x,p.y],[1024,576],'float zoom screenshot mapping')
+ assert.throws(()=>core.toViewportPoint({x:1,y:1,coordinateSpace:'screenshot'},{viewportWidth:800,viewportHeight:600}),
+   /screenshotWidth/,'screenshot coords without size/scale rejected')
+ const map=core.screenshotMapping({imageWidth:1024,imageHeight:640,viewport:{width:1280,height:800},
+   clip:{x:10,y:20,width:640,height:400}})
+ assert.equal(map.cssPerImagePxX,0.625);assert.deepEqual(map.originCss,{x:10,y:20})
+ assert.ok(map.howToClick.includes('screenshotWidth:1024')&&map.howToClick.includes('screenshotClip'))
+ const meta=core.viewportMeta({width:1600,height:900,devicePixelRatio:1.25,zoomFactor:1})
+ assert.equal(meta.screenshotScaleIsEstimate,true,'state scale flagged estimate')
+ n++;console.log('PASS screenshot coordinate mapping (image-size/clip/float)')
+ // frame 选择:cloudflare 子 frame 命中,多命中歧义,无命中带列表
+ const frames=[{index:0,isMain:true,url:'https://example.com/'},
+   {index:1,url:'https://challenges.cloudflare.com/cdn-cgi/challenge',name:''},
+   {index:2,url:'https://ads.example.com/banner',name:'ad'},{index:3,url:'https://www.example.com/embed',name:''}]
+ assert.equal(core.pickFrame(frames,{frameUrl:'cloudflare'}).hit.index,1)
+ assert.equal(core.pickFrame(frames,{frameIndex:2}).hit.name,'ad')
+ assert.equal(core.pickFrame(frames,{frameUrl:'example.com'}).code,'frame_ambiguous')
+ assert.equal(core.pickFrame(frames,{frameUrl:'nope'}).code,'frame_not_found')
+ const auto=fs2.readFileSync(path2.join(__dirname,'automation.cjs'),'utf8')
+ assert.ok(auto.includes('framesInSubtree')&&auto.includes('coordinateMapping'),'frame enumeration + mapping in executor')
+ n++;console.log('PASS frame pick (cloudflare/ambiguous/not-found)')
+ // 悬浮滚动条隐藏:仅 float 注入、切回移除、导航重申
+ const wb=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ assert.ok(wb.includes('FLOAT_HIDE_SCROLLBAR_CSS')&&wb.includes('removeInsertedCSS'),'float scrollbar hide/remove')
+ assert.ok(wb.includes('applyEntryFloatCss(entry)'),'float css applied on mode switch')
+ n++;console.log('PASS float scrollbar hide wiring')
+ // 密码箱合并:无独立分类,members 内有 Muse 凭据行;输入字体常规;弹窗阴影缩小
+ const settings=fs2.readFileSync(path2.join(__dirname,'settings.js'),'utf8')
+ assert.ok(!settings.includes("['vault','安全密码箱'"),'vault category removed')
+ assert.ok(!settings.includes('async function vaultPanel'),'vault panel gone')
+ const membersPart=settings.slice(settings.indexOf('async function membersPanel'),settings.indexOf('async function startLogin'))
+ assert.ok(membersPart.includes('已保存的密码')&&membersPart.includes('Muse 登录'),'vault merged into members')
+ const css=fs2.readFileSync(path2.join(__dirname,'workspace.css'),'utf8')
+ assert.ok(css.includes('#settingsPage :is(input,select,textarea)')&&css.includes('font-weight:400'),'settings inputs regular weight')
+ const panel=fs2.readFileSync(path2.join(__dirname,'panel.html'),'utf8')
+ assert.ok(panel.includes('box-shadow:0 4px 12px')&&!panel.includes('0 10px 30px'),'panel shadow shrunk')
+ n++;console.log('PASS vault merged + input font + panel shadow')
+ // V1.7.19 圆角方角:menu html/body 不得 overflow:hidden 裁阴影;透明窗口显式全透明背景
+ const menuHtml2=fs2.readFileSync(path2.join(__dirname,'menu.html'),'utf8')
+ assert.ok(!/html,body\{[^}]*overflow:hidden/.test(menuHtml2),'menu body must not clip shadow')
+ assert.ok(menuHtml2.includes('background:transparent'),'menu page transparent')
+ assert.ok(menuHtml2.includes('box-shadow:0 2px 8px'),'menu shadow within margin')
+ const menuCjs2=fs2.readFileSync(path2.join(__dirname,'menu.cjs'),'utf8')
+ assert.ok(menuCjs2.includes("backgroundColor:'#00000000'"),'menu window fully transparent bg')
+ const wb3=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ assert.ok(wb3.includes("transparent:true,backgroundColor:'#00000000'"),'panel window fully transparent bg')
+ n++;console.log('PASS menu/panel corner shadow not clipped')
+ // 检查更新:版本比较/tag 解析/资产匹配/无资产优雅/蓝点一次消失/回退脚本
+ const up=require('./updater.cjs')
+ assert.deepEqual(up.parseVersion('v1.3-20261224'),[1,3,0])
+ assert.deepEqual(up.parseVersion('V1.7.18'),[1,7,18])
+ assert.equal(up.compareVersion('v1.7.18','1.7.9'),1)
+ assert.equal(up.compareVersion('v1.3-20261224','1.7.18'),-1)
+ const rel=(tag,assets)=>({tag_name:tag,assets:assets||[]})
+ const zip=(name)=>({name,browser_download_url:'https://x/'+name,size:10,digest:'sha256:abc'})
+ assert.equal(up.decideUpdate('1.7.18',[]).status,'no-release')
+ assert.equal(up.decideUpdate('1.7.18',[rel('v1.3-20261224',[zip('a-win64.zip')])]).status,'latest')
+ assert.equal(up.decideUpdate('1.7.18',[rel('v1.8.0',[])]).status,'no-asset')
+ const d=up.decideUpdate('1.7.18',[rel('v1.8.0',[zip('notes.zip'),zip('platform-v1.8-win64.zip')]),
+   {tag_name:'v9.9.9',draft:true,assets:[zip('x.zip')]}])
+ assert.equal(d.status,'update-available');assert.equal(d.latest,'V1.8.0')
+ assert.equal(d.asset.name,'platform-v1.8-win64.zip');assert.equal(d.asset.digest,'abc')
+ assert.equal(up.shouldShowDot({},d),true)
+ const seen=up.markSeen({},d)
+ assert.equal(up.shouldShowDot(seen,d),false,'dot gone after one click')
+ const d2=up.decideUpdate('1.7.18',[rel('v1.9.0',[zip('a.zip')])])
+ assert.equal(up.shouldShowDot(seen,d2),true,'newer version dots again')
+ const script=up.buildUpdateScript({pid:123,installDir:'E:\\app',newDir:'E:\\staged',
+   backupDir:'E:\\backup',exeName:'多AI协作平台.exe',logFile:'C:\\u.log'})
+ assert.ok(script.includes('rollback')&&script.includes('Move-Item')&&script.includes('123'))
+ const wb2=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ assert.ok(wb2.includes("op==='updateCheck'")&&wb2.includes('checkForUpdate'),'update wiring')
+ assert.ok(settings.includes('检查更新')&&settings.includes('updateSeen'),'about update UI')
+ n++;console.log('PASS updater version/asset/dot/script')
+}
+
+executorTests().then(lazyExecutorTests).then(blankExecutorTests).then(globalWhitelistTests).then(()=>{console.log(`ALL PASS (${n})`)}).catch(e=>{console.error(e);process.exit(1)})

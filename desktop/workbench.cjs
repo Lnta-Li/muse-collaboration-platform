@@ -1,5 +1,7 @@
-const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,clipboard,shell,screen,session}=require('electron')
-const {popup,warmup:warmupMenu}=require('./menu.cjs')
+const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,clipboard,shell,screen,session,Tray,Menu,nativeImage}=require('electron')
+const {normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist}=require('./app-settings.cjs')
+const updater=require('./updater.cjs')
+const {popup,warmup:warmupMenu,setTheme:setMenuTheme}=require('./menu.cjs')
 const {nativeTheme,safeStorage}=require('electron')
 const {Vault,credentials}=require('./vault.cjs')
 const {BrowserStore}=require('./browser-store.cjs')
@@ -33,16 +35,20 @@ const {read,portrait}=require('./reader.cjs')
 const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
 const members=new Map(),views=new Map(),sources=new Map()
-let db,win,active,activeId=null,closing=false,vault,signing=false,relay=null
+let db,win,active,activeId=null,closing=false,vault,signing=false,relay=null,tray=null,quitting=false
 // 上次关闭状态：打开的标签及顺序、激活标签、协作中心模式、各标签页面、窗口位置
 const stateFile=path.join(home,'ui-state.json')
-let ui={opened:[],activeId:null,mode:false,urls:{},window:null}
+let ui={opened:[],activeId:null,mode:false,urls:{},window:null,settings:normalizeGeneral(null),fileWhitelist:null}
 try{
  const saved=JSON.parse(fs.readFileSync(stateFile,'utf8'))
  if(saved&&typeof saved==='object')ui={...ui,...saved,
   opened:Array.isArray(saved.opened)?saved.opened.filter(id=>typeof id==='string'):[],
   urls:saved.urls&&typeof saved.urls==='object'?saved.urls:{}}
 }catch{}
+ui.settings=normalizeGeneral(ui.settings)
+// fileWhitelist 为 null 表示尚未迁移(旧版按成员存);迁移在账号库读入后做并集。
+if(Array.isArray(ui.fileWhitelist))ui.fileWhitelist=cleanWhitelist(ui.fileWhitelist)
+else ui.fileWhitelist=null
 let uiTimer=null
 function saveUi(now=false){
  const write=()=>{uiTimer=null;try{
@@ -52,6 +58,175 @@ function saveUi(now=false){
  }catch{}}
  if(now){clearTimeout(uiTimer);write();return}
  if(!uiTimer)uiTimer=setTimeout(write,400)
+}
+// ===== 通用设置:外观主题 / 关闭按钮动作 / 开机自启动(持久化在 ui-state.json)=====
+function loginItemOptions(){
+ return {path:process.execPath,args:app.isPackaged?[]:[path.join(__dirname,'workbench.cjs')]}
+}
+function generalState(){
+ let autoLaunch=ui.settings.autoLaunch
+ // 非测试时以 Windows 登录项实际状态为准(用户在系统设置里改过也如实显示,不覆盖其选择)。
+ if(!test){try{autoLaunch=!!app.getLoginItemSettings(loginItemOptions()).openAtLogin}catch{}}
+ return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,autoLaunch}
+}
+function applyTheme(){
+ // themeSource 驱动全部窗口的 prefers-color-scheme 与 light-dark():
+ // 协作中心/设置(workspace.css)、浏览器外壳(browser.css)、面板(panel.html)、右键菜单(menu.html)。
+ try{nativeTheme.themeSource=ui.settings.theme}catch{}
+ setMenuTheme(ui.settings.theme)
+ // 实测 nativeTheme.themeSource 不驱动渲染进程 prefers-color-scheme,
+ // 故显式下发 data-theme 到协作中心/浏览器外壳/面板/菜单(见各 CSS)。
+ if(win&&!win.isDestroyed()){try{win.setTitleBarOverlay(colors())}catch{}}
+ notify('',{theme:ui.settings.theme})
+ for(const b of browserWindows.values())if(!b.win.isDestroyed()){sendTo(b,{theme:ui.settings.theme});fitBrowser(b)}
+ pushPanel()
+}
+function applyAutoLaunch(value){
+ if(test)return // 隔离测试不碰真实登录项
+ app.setLoginItemSettings({openAtLogin:!!value,...loginItemOptions()})
+}
+function quitApp(){quitting=true;presentMain();app.quit()}
+// ===== 检查更新:GitHub Releases 核对,蓝点只提示一次,下载覆盖更新 =====
+let updateDecision=null,updateChecking=null
+function updateState(){
+ return {current:updater.versionLabel(app.getVersion()),
+  decision:updateDecision,dot:updater.shouldShowDot(ui,updateDecision)}
+}
+function pushUpdateState(){notify('',{update:updateState()})}
+async function fetchReleases(){
+ const https=require('node:https')
+ return new Promise((resolve,reject)=>{
+  const req=https.get(updater.RELEASES_URL,{headers:{'User-Agent':'muse-collaboration-platform',
+   Accept:'application/vnd.github+json'},timeout:20000},res=>{
+   let body='';res.setEncoding('utf8')
+   res.on('data',c=>{body+=c;if(body.length>2e6)req.destroy(Error('response too large'))})
+   res.on('end',()=>{
+    if(res.statusCode===404)return resolve([])
+    if(res.statusCode!==200)return reject(Error('GitHub 返回 HTTP '+res.statusCode))
+    try{resolve(JSON.parse(body))}catch{reject(Error('GitHub 响应解析失败'))}})
+  })
+  req.on('timeout',()=>req.destroy(Error('检查更新超时，请检查网络')))
+  req.on('error',reject)
+ })
+}
+async function checkForUpdate(){
+ if(updateChecking)return updateChecking
+ updateChecking=(async()=>{
+  try{
+   const releases=await fetchReleases()
+   updateDecision=updater.decideUpdate(app.getVersion(),releases)
+  }catch(e){
+   updateDecision={status:'error',current:updater.versionLabel(app.getVersion()),
+    message:'检查更新失败：'+String(e.message||e)}
+  }
+  pushUpdateState()
+  return updateState()
+ })()
+ try{return await updateChecking}finally{updateChecking=null}
+}
+function markUpdateSeen(){
+ if(updateDecision&&updateDecision.latest){
+  const next=updater.markSeen(ui,updateDecision)
+  if(next.updateSeenVersion!==ui.updateSeenVersion){ui.updateSeenVersion=next.updateSeenVersion;saveUi(true)}
+ }
+ pushUpdateState()
+ return updateState()
+}
+async function installUpdate(){
+ const d=updateDecision
+ if(!d||d.status!=='update-available'||!d.asset)
+  return {ok:false,message:'没有可安装的更新，请先检查更新'}
+ if(!app.isPackaged)
+  return {ok:false,message:'当前是源码/开发模式运行，不能覆盖更新；请用发行版程序更新'}
+ const installDir=path.dirname(process.execPath)
+ const exeName=path.basename(process.execPath)
+ const workDir=path.join(home,'update')
+ fs.mkdirSync(workDir,{recursive:true})
+ const zipPath=path.join(workDir,'release.zip')
+ const extractDir=path.join(workDir,'extracted')
+ const logFile=path.join(workDir,'update.log')
+ // 下载(跟随重定向到 release 资产 CDN)
+ const https=require('node:https'),crypto=require('node:crypto')
+ await new Promise((resolve,reject)=>{
+  const get=(u,depth)=>{
+   https.get(u,{headers:{'User-Agent':'muse-collaboration-platform'},timeout:120000},res=>{
+    if([301,302,303,307,308].includes(res.statusCode)&&res.headers.location&&depth<5){
+     res.resume();return get(res.headers.location,depth+1)}
+    if(res.statusCode!==200){res.resume();return reject(Error('下载失败 HTTP '+res.statusCode))}
+    const out=fs.createWriteStream(zipPath)
+    res.pipe(out);out.on('finish',()=>out.close(resolve));out.on('error',reject)
+   }).on('error',reject).on('timeout',function(){this.destroy(Error('下载超时'))})
+  }
+  get(d.asset.url,0)
+ })
+ // 校验:大小 + GitHub digest(SHA256,有则必验)
+ const stat=fs.statSync(zipPath)
+ if(d.asset.size&&stat.size!==d.asset.size)
+  return {ok:false,message:'下载文件大小不符（'+stat.size+' / '+d.asset.size+'），已中止更新，程序未改动'}
+ if(d.asset.digest){
+  const hash=crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex')
+  if(hash.toLowerCase()!==String(d.asset.digest).toLowerCase())
+   return {ok:false,message:'下载文件 SHA256 校验不通过，已中止更新，程序未改动'}
+ }
+ // 解压并校验包结构:找到含 exe + resources/app/package.json 的根目录
+ const {execFileSync,spawn}=require('node:child_process')
+ fs.rmSync(extractDir,{recursive:true,force:true});fs.mkdirSync(extractDir,{recursive:true})
+ // Expand-Archive 对 zip 内中文文件名会报错,改 .NET ZipFile UTF-8 解压
+ const extractPs=[
+  "$ErrorActionPreference='Stop'",
+  'Add-Type -AssemblyName System.IO.Compression',
+  'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+  "$arc=[System.IO.Compression.ZipFile]::Open('"+zipPath.replace(/'/g,"''")+"',[System.IO.Compression.ZipArchiveMode]::Read,[System.Text.Encoding]::UTF8)",
+  'foreach($e in $arc.Entries){if($e.Name){',
+  " $dest=Join-Path '"+extractDir.replace(/'/g,"''")+"' ($e.FullName -replace '/','\\')",
+  ' New-Item -ItemType Directory -Force -Path (Split-Path $dest)|Out-Null',
+  ' [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,$dest,$true)}}',
+  '$arc.Dispose()'].join('\n')
+ execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',
+  Buffer.from(extractPs,'utf16le').toString('base64')],
+  {timeout:180000,windowsHide:true})
+ const findRoot=dir=>{
+  if(fs.existsSync(path.join(dir,exeName))
+    &&fs.existsSync(path.join(dir,'resources','app','package.json')))return dir
+  for(const e of fs.readdirSync(dir,{withFileTypes:true}))
+   if(e.isDirectory()){const r=findRoot(path.join(dir,e.name));if(r)return r}
+  return null
+ }
+ const newRoot=findRoot(extractDir)
+ if(!newRoot)return {ok:false,message:'发行包结构不符（未找到程序文件），已中止更新，程序未改动'}
+ try{
+  const pkg=JSON.parse(fs.readFileSync(path.join(newRoot,'resources','app','package.json'),'utf8'))
+  if(updater.compareVersion(pkg.version,d.latest)!==0)
+   return {ok:false,message:'发行包版本 '+pkg.version+' 与目标 '+d.latest+' 不符，已中止更新，程序未改动'}
+ }catch(e){return {ok:false,message:'发行包校验失败：'+String(e.message||e)+'，已中止更新，程序未改动'}}
+ // 生成覆盖脚本:等本进程退出后备份->换入->失败回退->启动新版
+ const stagedDir=path.join(path.dirname(installDir),'.update-staged-'+Date.now())
+ try{fs.renameSync(newRoot,stagedDir)}catch{fs.cpSync(newRoot,stagedDir,{recursive:true})}
+ const backupDir=path.join(path.dirname(installDir),'.update-backup-'+Date.now())
+ const script=updater.buildUpdateScript({pid:process.pid,installDir,newDir:stagedDir,
+  backupDir,exeName,logFile})
+ const scriptPath=path.join(workDir,'apply-update.ps1')
+ fs.writeFileSync(scriptPath,script,'utf8')
+ const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',scriptPath],
+  {detached:true,stdio:'ignore',windowsHide:true})
+ child.unref()
+ setTimeout(()=>{quitting=true;captureUi();saveUi(true);app.quit()},600)
+ return {ok:true,message:'更新已下载校验完成，程序将重启并覆盖到 '+d.latest}
+}
+function ensureTray(){
+ if(tray&&!tray.isDestroyed())return tray
+ let icon=nativeImage.createFromPath(path.join(__dirname,'assets','icon.png'))
+ if(!icon.isEmpty())icon=icon.resize({width:32,height:32})
+ tray=new Tray(icon.isEmpty()?path.join(__dirname,'assets','icon.png'):icon)
+ tray.setToolTip('多AI协作平台')
+ tray.setContextMenu(Menu.buildFromTemplate([
+   {label:'打开多AI协作平台',click:()=>presentMain()},
+   {type:'separator'},
+   {label:'退出',click:()=>quitApp()}
+ ]))
+ tray.on('click',()=>presentMain())
+ tray.on('double-click',()=>presentMain())
+ return tray
 }
 function museUrl(u){
  try{
@@ -118,7 +293,7 @@ const titleCounts=new Map()
 const loginFixture=test?pathToFileURL(path.join(__dirname,'login-test.html')).href:null
 const safe={sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,webSecurity:true}
 function notify(id,state){
- if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace',id,state)
+ if(win&&!win.isDestroyed()&&!win.webContents.isDestroyed())win.webContents.send('workspace',id,{...state,theme:ui.settings.theme})
 }
 function snapshot(m){
  const {video:v,...info}=m.snapshot
@@ -435,11 +610,37 @@ function model(){
  const opened=ui.opened.filter(id=>{const m=members.get(id);return m&&!m.hidden})
  return {members:list.map(({id,code,alias,main,hidden})=>({id,code,alias,main,hidden})),
  snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids(),
- ui:{opened,cardSize:ui.cardSize,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
+ ui:{opened,cardSize:ui.cardSize,theme:ui.settings.theme,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
 }
 async function handle(d){
  if(d.op==='version')return {version:app.getVersion()}
+ if(d.op==='updateState')return updateState()
+ if(d.op==='updateCheck'){const s=await checkForUpdate();markUpdateSeen();return updateState()}
+ if(d.op==='updateSeen')return markUpdateSeen()
+ if(d.op==='updateInstall'){
+  try{return await installUpdate()}catch(e){
+   return {ok:false,message:'更新失败：'+String(e.message||e)+'，程序未改动'}}}
  if(d.op==='accounts')return model()
+ if(d.op==='generalSettings')return generalState()
+ if(d.op==='generalSetting'){
+   ui.settings=setGeneral(ui.settings,d.key,d.value)
+   saveUi(true)
+   if(d.key==='theme')applyTheme()
+   if(d.key==='autoLaunch')applyAutoLaunch(ui.settings.autoLaunch)
+   return generalState()
+ }
+ // 文件白名单:全局一份,对所有成员生效。
+ if(d.op==='whitelist')return ui.fileWhitelist||[]
+ if(d.op==='whitelistRemove'){
+   ui.fileWhitelist=cleanWhitelist((ui.fileWhitelist||[]).filter(x=>x!==d.dir))
+   saveUi(true);return ui.fileWhitelist
+ }
+ if(d.op==='whitelistChoose'){
+   const r=await dialog.showOpenDialog(win,{title:'选择允许访问的文件夹',properties:['openDirectory']})
+   if(r.canceled||!r.filePaths[0])return ui.fileWhitelist||[]
+   ui.fileWhitelist=cleanWhitelist([...(ui.fileWhitelist||[]),r.filePaths[0]])
+   saveUi(true);return ui.fileWhitelist
+ }
  if(d.op==='vault')return vault.state()
  if(d.op==='loginHint'){
    const m=members.get(d.id)
@@ -525,7 +726,7 @@ async function handle(d){
    return true
  }
  const m=members.get(d.id)
- if(!m||m.hidden&&!['restore','forget'].includes(d.op))throw Error()
+ if(!m||m.hidden&&d.op!=='forget')throw Error() // 已移除账号不提供恢复
  switch(d.op){
    case 'store':vault.save(m.id,d);return vault.state()
    case 'forget':vault.remove(m.id);return vault.state()
@@ -550,25 +751,12 @@ async function handle(d){
      for(const b of [...browserWindows.values()])
        for(const t of [...b.tabs])if(t.member===m)closeTab(b,t.id)
      break
-   case 'restore':db.hide(m,false);if(!test)request(m,'timer');break
    case 'rename':db.rename(m,d.alias);break
   case 'sitePasswords':return vault.siteList(m.id)
   case 'sitePasswordDelete':vault.siteRemove(m.id,String(d.origin),d.login?String(d.login):undefined);return vault.siteList(m.id)
   case 'sitePasswordReveal':{
     const c=vault.siteGet(m.id,String(d.origin),d.login?String(d.login):undefined);if(!c)throw Error()
     return {origin:d.origin,login:c.login,password:c.password}
-  }
-  case 'whitelist':return m.fileWhitelist||[]
-  case 'whitelistAdd':{
-    const dir=String(d.dir||'').trim()
-    if(!dir||!fs.existsSync(dir)||!fs.statSync(dir).isDirectory())throw Error('folder not found')
-    return db.setWhitelist(m,[...(m.fileWhitelist||[]),path.resolve(dir)])
-  }
-  case 'whitelistRemove':return db.setWhitelist(m,(m.fileWhitelist||[]).filter(x=>x!==d.dir))
-  case 'whitelistChoose':{
-    const r=await dialog.showOpenDialog(win,{title:'选择允许访问的文件夹',properties:['openDirectory']})
-    if(r.canceled||!r.filePaths[0])return m.fileWhitelist||[]
-    return db.setWhitelist(m,[...(m.fileWhitelist||[]),r.filePaths[0]])
   }
    case 'video':update(m,{...m.snapshot,video:video(m.snapshot.video,d.action,d.at)});break
    default:throw Error()
@@ -640,7 +828,7 @@ function saveBrowserBounds(entry){
 const activeTabOf=entry=>entry.tabs.find(t=>t.id===entry.activeTabId)||entry.tabs[0]||null
 function sendTo(entry,state){
  if(entry&&!entry.win.isDestroyed()&&!entry.win.webContents.isDestroyed())
-   entry.win.webContents.send('browser-state',state)
+   entry.win.webContents.send('browser-state',{...state,theme:ui.settings.theme})
 }
 function sendTabs(entry,force=false){
  const payload={activeTabId:entry.activeTabId,tabs:entry.tabs.map(t=>({
@@ -928,7 +1116,7 @@ function createTab(entry,m,url,opts={}){
  }
  wc.on('did-navigate',navigated)
  wc.on('did-navigate-in-page',navigated)
- wc.on('did-finish-load',()=>applyTabZoom(tab.entry,tab)) // 加载完成再重申:模式切换与导航竞态的尾巴在此收口
+ wc.on('did-finish-load',()=>{applyTabZoom(tab.entry,tab);applyTabFloatCss(tab.entry,tab,true)}) // 加载完成再重申 zoom 与悬浮滚动条隐藏:模式切换与导航竞态的尾巴在此收口
  wc.on('page-title-updated',(_e,title)=>{
    tab.title=title||'网页'
    browserStore.retitle(tab.member.id,wc.getURL(),tab.title)
@@ -988,6 +1176,28 @@ function applyEntryZoom(entry){
 function applyFloatZoom(entry){
  if(!entry||entry.mode!=='float')return
  applyEntryZoom(entry)
+}
+// 悬浮窗隐藏页面滚动条:小窗里用户无法操作滚动条,只占画面。仅悬浮模式
+// 注入 CSS 隐藏(滚动本身不受影响,滚轮/Agent scroll 照常),切回前台移除,
+// 正常窗口滚动条保持原样。导航后 insertCSS 可能失效,加载完成时重申。
+const FLOAT_HIDE_SCROLLBAR_CSS='::-webkit-scrollbar{width:0!important;height:0!important;display:none!important}'
+ +'html{scrollbar-width:none!important}'
+async function applyTabFloatCss(entry,tab,force){
+ if(!entry||!tab||tab.view.webContents.isDestroyed())return
+ const wc=tab.view.webContents
+ try{
+  if(entry.mode==='float'){
+   if(force&&tab._floatCssKey){try{await wc.removeInsertedCSS(tab._floatCssKey)}catch{}tab._floatCssKey=null}
+   if(!tab._floatCssKey)tab._floatCssKey=await wc.insertCSS(FLOAT_HIDE_SCROLLBAR_CSS)
+  }else if(tab._floatCssKey){
+   const key=tab._floatCssKey;tab._floatCssKey=null
+   await wc.removeInsertedCSS(key)
+  }
+ }catch{tab._floatCssKey=null}
+}
+function applyEntryFloatCss(entry){
+ if(!entry)return
+ for(const t of entry.tabs)applyTabFloatCss(entry,t)
 }
 function scheduleFloatZoom(entry){
  // 拖拽缩放/会话内缩变化时节流跟随:停稳 120ms 后再重算,拖拽中不连续重排
@@ -1229,6 +1439,7 @@ function setWindowMode(entry,mode,opts={}){
    }
    ensureAiViews(entry);raiseAiViews(entry)
    applyFloatZoom(entry) // 显示前应用:保存前台 zoom,页面按 1024 宽排版缩小
+   applyEntryFloatCss(entry) // 悬浮隐藏页面滚动条
    fw2.on('resize',()=>{
      if(fw2.isMinimized())return // 最小化假尺寸不写 bounds/记忆
      fitBrowser(entry) // 内含节流 zoom 跟随
@@ -1289,6 +1500,7 @@ function setWindowMode(entry,mode,opts={}){
    bw.setAlwaysOnTop(false);bw.setSkipTaskbar(false);bw.setMinimumSize(640,480)
    try{bw.setAspectRatio(0)}catch{} // 前台窗口解除 16:9 锁定
    restoreFrontZoom(entry) // 逐标签恢复进悬浮前的前台 zoom
+   applyEntryFloatCss(entry) // 切回前台恢复页面滚动条
    if(manual)presentWindow(entry,{who:'user'})
    else if(floatMinimized||entry.userMinimized){
      // 用户最小化的是悬浮窗:回到前台模式后仍保持最小化,任务栏图标保留
@@ -1330,7 +1542,7 @@ function createBrowserWindow(opts={}){
  const bw=new BrowserWindow({...bounds,...winPolicy.browserWindowOptions(opts.owner),minWidth:640,minHeight:480,title:'新建网页',
    titleBarStyle:'hidden',
    icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
-   webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs')}})
+   webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
  bw.removeMenu()
  const entry={win:bw,owner:opts.owner==='ai'?'ai':'user',aiMemberId:opts.aiMemberId||null,tabs:[],activeTabId:null,findOpen:false,chromeH:88,mode:'front',paused:false,operating:0,session:false,sessionTimer:null,floatWin:null,lockView:null,capsuleView:null,floatTopView:null,savedBounds:null,floatBounds:null,userMinimized:false,pendingMode:null,_presentTimer:null}
  entry.send=state=>sendTo(entry,state)
@@ -1503,9 +1715,9 @@ function browserMenu(entry){
 let panel=null
 function ensurePanel(owner){
  if(panel&&!panel.win.isDestroyed())return panel
- const win2=new BrowserWindow({parent:owner&&!owner.isDestroyed()?owner:undefined,frame:false,transparent:true,show:false,
-  resizable:false,skipTaskbar:true,hasShadow:false,width:404,height:560,
-  webPreferences:{...safe,backgroundThrottling:false,partition:'local-panel',preload:path.join(__dirname,'panel-preload.cjs')}})
+ const win2=new BrowserWindow({parent:owner&&!owner.isDestroyed()?owner:undefined,frame:false,transparent:true,backgroundColor:'#00000000',show:false,
+  resizable:false,skipTaskbar:true,hasShadow:false,width:440,height:592,
+  webPreferences:{...safe,backgroundThrottling:false,partition:'local-panel',preload:path.join(__dirname,'panel-preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
  const entry={win:win2,ready:false,owner:null,kind:'history',memberId:null,host:null,source:null,lastHideAt:0,lastKind:'',lastOwner:null,lastKey:''}
  panel=entry
  const wc=win2.webContents
@@ -1516,7 +1728,7 @@ function ensurePanel(owner){
  wc.once('render-process-gone',()=>{if(panel===entry)panel=null;if(!win2.isDestroyed())win2.destroy()})
  win2.loadURL(panelUrl).then(()=>{
    entry.ready=true
-   if(entry.owner&&win2.isVisible())pushPanel()
+   if(win2.isVisible())pushPanel() // 主窗口下载面板 owner 为空,加载完同样要推状态
  }).catch(()=>{if(panel===entry)panel=null;if(!win2.isDestroyed())win2.destroy()})
  return entry
 }
@@ -1538,7 +1750,7 @@ function panelState(){
  if(panel.kind==='history')items=withFav(browserStore.history(m.id))
  else if(panel.kind==='favorites')items=withFav(browserStore.favorites(m.id))
  else items=downloads.state().items.filter(x=>!x.memberId||x.memberId===m.id)
- const url=tab.hasPage?tab.view.webContents.getURL():''
+ const url=tab&&tab.hasPage?tab.view.webContents.getURL():'' // 协作中心下载面板 owner 为空、无 tab,不可解引用
  return {kind:panel.kind,member:memberLabel(m),color:memberColor(m),items,
    currentUrl:/^https?:\/\//i.test(url)?url:'',currentFaved:browserStore.isFavorite(m.id,url)}
 }
@@ -1551,7 +1763,7 @@ function pushPanel(){
    if(!tab||tab.member.id!==panel.memberId)return hidePanel()
  }else if(!panel.host||panel.host.isDestroyed())return hidePanel()
  const state=panelState()
- if(state)panel.win.webContents.send('panel-state',state)
+ if(state)panel.win.webContents.send('panel-state',{...state,theme:ui.settings.theme})
 }
 function hidePanel(){
  if(!panel||panel.win.isDestroyed())return
@@ -1583,11 +1795,11 @@ function showPanelFor({owner,host,memberId,kind,source,top,anchor}){
  p.owner=owner;p.kind=kind;p.memberId=memberId;p.host=host;p.source=source
  const b=host.getBounds()
  const area=screen.getDisplayMatching(b).workArea
- const width=Math.min(404,area.width-16)
- const height=Math.min(560,Math.max(320,area.height-120))
+ const width=Math.min(440,area.width-16)
+ const height=Math.min(592,Math.max(352,area.height-104))
  const clamp=(v,start,end)=>Math.max(start,Math.min(v,end))
- const ax=anchor&&Number.isFinite(anchor.right)?b.x+anchor.right-width:b.x+b.width-width-14
- const ay=anchor&&Number.isFinite(anchor.bottom)?b.y+anchor.bottom+6:b.y+(top||88)+8
+ const ax=anchor&&Number.isFinite(anchor.right)?b.x+anchor.right-width+18:b.x+b.width-width+4
+ const ay=anchor&&Number.isFinite(anchor.bottom)?b.y+anchor.bottom-16:b.y+(top||88)-14
  const x=clamp(ax,area.x+8,area.x+area.width-width-8)
  const y=clamp(ay,area.y+8,area.y+area.height-height-8)
  const wasVisible=p.win.isVisible()
@@ -1800,7 +2012,12 @@ app.whenReady().then(async()=>{
  vault=new Vault(home,safeStorage)
  db=new Accounts(home)
  for(const m of db.list())members.set(m.id,m)
- const automation=startAutomation({home,
+ if(ui.fileWhitelist===null){
+   // 旧版每成员白名单 -> 全局并集去重;之后以全局为准,删空也不会再迁移回来。
+   ui.fileWhitelist=unionWhitelist([...members.values()].map(m=>m.fileWhitelist))
+   saveUi(true)
+ }
+ const automation=startAutomation({home,getWhitelist:()=>ui.fileWhitelist||[],
    getMember:key=>[...members.values()].find(m=>!m.hidden&&(m.id===key||m.code===key||m.alias===key))||null,
    resolveTab:(m,d)=>resolveAutomationTab(m,d),
    listTabs:m=>listAutomationTabs(m),
@@ -1834,8 +2051,9 @@ app.whenReady().then(async()=>{
  relay.start()
  const wb=ui.window&&[ui.window.x,ui.window.y,ui.window.width,ui.window.height].every(Number.isFinite)
    ?{x:Math.round(ui.window.x),y:Math.round(ui.window.y),width:Math.max(580,Math.round(ui.window.width)),height:Math.max(530,Math.round(ui.window.height))}:{}
+ applyTheme()
  win=new BrowserWindow({width:1360,height:900,...wb,skipTaskbar:false,focusable:true,minimizable:true,maximizable:true,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
-    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs')}})
+    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
  if(ui.window?.maximized)win.maximize()
  nativeTheme.on('updated',()=>{
    if(closing)return
@@ -1852,8 +2070,12 @@ app.whenReady().then(async()=>{
  win.webContents.on('before-input-event',shortcut)
  attachContextMenu(win.webContents)
  win.on('close',e=>{
+   // 关闭按钮动作=最小化到系统托盘:只隐藏主窗口,程序/下载/浏览器窗口继续运行。
+   if(!quitting&&ui.settings.closeAction==='tray'){
+     e.preventDefault();captureUi();saveUi(true);ensureTray();win.hide();return
+   }
    if(!closing&&downloads.state().items.some(r=>r.active)){
-     if(dialog.showMessageBoxSync(win,{type:'question',message:'仍有文件正在下载，退出将中断下载。',buttons:['继续下载','退出'],defaultId:0,cancelId:0})!==1){e.preventDefault();return}
+     if(dialog.showMessageBoxSync(win,{type:'question',message:'仍有文件正在下载，退出将中断下载。',buttons:['继续下载','退出'],defaultId:0,cancelId:0})!==1){e.preventDefault();quitting=false;return}
    }
    captureUi();saveUi(true);closing=true;runner.stop();alerts.clear()
  })
@@ -1866,6 +2088,9 @@ app.whenReady().then(async()=>{
  })
  await win.loadURL(url)
  notify('',{appVersion:app.getVersion()})
+ pushUpdateState()
+ // 启动空闲时自动检查一次更新(不阻塞启动;测试模式不联网)
+ if(!test)setTimeout(()=>{checkForUpdate().catch(()=>{})},8000)
  if(!test){setTimeout(schedule,3000);setInterval(schedule,60000)}
 }).catch(()=>{dialog.showErrorBox('协作工作台','启动失败。请检查账号库和本地环境，原始数据已保留。');app.quit()})
 app.on('before-quit',()=>{captureUi();saveUi(true)})

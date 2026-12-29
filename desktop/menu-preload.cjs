@@ -46,7 +46,8 @@ const icons={
  '清除浏览数据…':'M3 6H21M9 6V3H15V6M6 6L7 21H17L18 6M10 10V17M14 10V17',
  '链接':'M10 8L13 5A4.3 4.3 0 0 1 19 11L16 14M8 10L5 13A4.3 4.3 0 0 0 11 19L14 16M9 15L15 9'
 }
-ipcRenderer.on('show-items',(_,{token,items})=>{
+ipcRenderer.on('show-items',(_,{token,items,theme})=>{
+ if(theme==='light'||theme==='dark')document.documentElement.dataset.theme=theme;else delete document.documentElement.dataset.theme
  const root=document.querySelector('main')
  root.replaceChildren()
  const choose=i=>ipcRenderer.send('select-item',i)
