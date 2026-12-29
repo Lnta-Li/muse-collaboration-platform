@@ -560,14 +560,6 @@ function pageScript(kind,arg){
      pageHeight:document.documentElement?document.documentElement.scrollHeight:innerHeight});
    const kind=${JSON.stringify(kind)};
    if(kind==='viewport')return {url:location.href,title:document.title,viewport:viewport()};
-   if(kind==='frames'){const out=[];
-     for(const e of document.querySelectorAll('iframe,frame')){if(out.length>=24)break;
-       const r=e.getBoundingClientRect();
-       out.push({src:e.src||'',name:e.name||'',title:e.title||'',
-         rect:{x:Math.round(r.x*100)/100,y:Math.round(r.y*100)/100,
-           width:Math.round(r.width*100)/100,height:Math.round(r.height*100)/100},
-         visible:r.width>0&&r.height>0})}
-     return {frames:out,viewport:viewport()};}
    if(kind==='contentProbe')return contentProbe();
    // scroll 目标解析:容器本身 / 锚点的最近可滚祖先 / 最大内层容器 /
    // 视口点下容器 / 整页。命中元素不可滚时解析到祖先并在结果说明,
@@ -884,29 +876,57 @@ function pageScript(kind,arg){
 // ---- AI 鼠标指针可视化层:只显示,不参与输入;跟随真实输入坐标 ----
 // 蓝色箭头(Leo 附图等效 SVG 还原,资产 desktop/assets/ai-cursor.png/.svg):
 // 显示 30x30 CSS px,热点=白描边外尖端 (4.4,3.4),涟漪圆心与热点一致。
+// 结构:外层只做 translate 定位,内层绕尖端做点击缩放,涟漪为外层子元素。
+// 切勿在外层用独立 scale 属性动画:它与 translate 在同一 transform-origin
+// 下复合,会把位移一起缩放,尖端向左上跳(位移越大跳得越远,V1.7.24 修复)。
 const CURSOR_JS=`(()=>{if(document.getElementById('__ai_cursor'))return;
  const d=document.createElement('div');d.id='__ai_cursor';
  d.style.cssText='position:fixed;left:0;top:0;width:30px;height:30px;z-index:2147483647;pointer-events:none;'+
-  'opacity:0;transition:opacity .35s ease;will-change:transform;transform-origin:4.4px 3.4px';
- d.innerHTML='<svg width="30" height="30" viewBox="0 0 256 256">'+
+  'opacity:0;transition:opacity .35s ease;will-change:transform';
+ d.innerHTML='<div id="__ai_ripple" style="position:absolute;left:-2.6px;top:-3.6px;width:14px;height:14px;'+
+  'box-sizing:border-box;border:2.5px solid rgba(5,104,221,.85);border-radius:50%;opacity:0;'+
+  'transform-origin:center;pointer-events:none"></div>'+
+  '<div id="__ai_cursor_inner" style="position:absolute;left:0;top:0;width:30px;height:30px;'+
+  'transform-origin:4.4px 3.4px;will-change:transform;pointer-events:none">'+
+  '<svg width="30" height="30" viewBox="0 0 256 256">'+
   '<defs><filter id="__ai_glow" x="-40%" y="-40%" width="180%" height="180%">'+
   '<feDropShadow dx="0" dy="5" stdDeviation="11" flood-color="#2963ff" flood-opacity="0.55"/></filter></defs>'+
   '<g filter="url(#__ai_glow)" stroke-linejoin="round">'+
   '<path d="M49.6 36.1 L208.7 107.9 L162.3 134.3 L205.5 187.8 L175.5 205.2 L132.0 160.7 L103.1 204.5 Z" '+
   'fill="#ffffff" stroke="#ffffff" stroke-width="27.6"/>'+
   '<path d="M49.6 36.1 L208.7 107.9 L162.3 134.3 L205.5 187.8 L175.5 205.2 L132.0 160.7 L103.1 204.5 Z" '+
-  'fill="#4670e2"/></g></svg>'+
-  '<div id="__ai_ripple" style="position:absolute;left:-2.6px;top:-3.6px;width:14px;height:14px;'+
-  'border:2.5px solid rgba(5,104,221,.85);border-radius:50%;opacity:0"></div>';
+  'fill="#4670e2"/></g></svg></div>';
  (document.body||document.documentElement).appendChild(d);
  window.__aiCursor=(x,y,click)=>{
+   // 移动时短过渡平滑跟随;点击时取消过渡,尖端精确落在点击坐标再播动画
+   d.style.transition=click?'opacity .35s ease':'opacity .35s ease,transform .09s linear';
    d.style.opacity='1';d.style.transform='translate('+(x-4.4)+'px,'+(y-3.4)+'px)';
-   clearTimeout(window.__aiCursorT);
-   window.__aiCursorT=setTimeout(()=>{d.style.opacity='0'},2600);
+   clearTimeout(window.__aiCursorT);clearTimeout(window.__aiCursorRemoveT);
+   // 用完自清理:淡出后移除节点与全局,不在页面 DOM 里长期留注入痕迹;
+   // 下次 showCursor 会重新注入(getElementById 检查)。
+   window.__aiCursorT=setTimeout(()=>{d.style.opacity='0';
+     window.__aiCursorRemoveT=setTimeout(()=>{d.remove();
+       delete window.__aiCursor;delete window.__aiCursorT;delete window.__aiCursorRemoveT},400)},2600);
    if(click){const r=document.getElementById('__ai_ripple');
-     r.animate([{transform:'scale(.4)',opacity:.95},{transform:'scale(2.6)',opacity:0}],
-       {duration:520,easing:'cubic-bezier(.2,.8,.3,1)'});
-     d.animate([{scale:'1'},{scale:'.82'},{scale:'1'}],{duration:240,easing:'ease-out'})}};
+     const inner=document.getElementById('__ai_cursor_inner');
+     // 连点不叠加:先取消上一轮动画再重播
+     for(const el of [r,inner])for(const a of el.getAnimations())a.cancel();
+     const reduced=window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+     if(reduced){
+       r.animate([{opacity:.9},{opacity:0}],{duration:300,easing:'ease-out'});
+     }else{
+       // 圆形涟漪自点击点扩散淡出,圆心恒为热点
+       r.animate([{transform:'scale(.35)',opacity:.95,offset:0},
+                  {transform:'scale(1.6)',opacity:.55,offset:.55},
+                  {transform:'scale(2.8)',opacity:0,offset:1}],
+         {duration:450,easing:'cubic-bezier(.2,.8,.3,1)'});
+       // 光标缩小回弹:绕尖端缩放,尖端全程钉在点击坐标
+       inner.animate([{transform:'scale(1)',offset:0},
+                      {transform:'scale(.78)',offset:.32},
+                      {transform:'scale(1.07)',offset:.62},
+                      {transform:'scale(1)',offset:1}],
+         {duration:420,easing:'cubic-bezier(.4,0,.2,1)'});
+     }}};
 })()`
 async function showCursor(wc,x,y,click){
   try{await wc.executeJavaScript(CURSOR_JS+
@@ -915,10 +935,26 @@ async function showCursor(wc,x,y,click){
 
 // ---- 真实输入通道:CDP Input.dispatch*(isTrusted,不激活宿主窗口)----
 // sendInputEvent 会把 AI 窗口激活置顶、夺走主窗口聊天输入焦点(实测),故不用。
+// 只用 Input 域,不 enable Runtime/Page/DOM 等域;空闲后 detach,不让页面
+// 长期挂着 debugger(此前 attach 后永不释放)。
+const cdpDetachTimers=new WeakMap()
+function scheduleCdpDetach(wc){
+  const prev=cdpDetachTimers.get(wc);if(prev)clearTimeout(prev)
+  // 2.5s 空闲才放:拟人输入字符间停顿/悬停都 <2.5s,操作中不会被打断;
+  // 每条新指令重置计时,操作结束后自动释放。
+  const t=setTimeout(()=>{
+    cdpDetachTimers.delete(wc)
+    try{if(!wc.isDestroyed()&&wc.debugger.isAttached())wc.debugger.detach()}catch{}
+  },2500)
+  if(t.unref)t.unref()
+  cdpDetachTimers.set(wc,t)
+}
 async function cdp(wc,method,params){
   const dbg=wc.debugger
   if(!dbg.isAttached())dbg.attach('1.3')
-  return dbg.sendCommand(method,params)
+  const prev=cdpDetachTimers.get(wc);if(prev)clearTimeout(prev)
+  try{return await dbg.sendCommand(method,params)}
+  finally{scheduleCdpDetach(wc)}
 }
 const MOD_BITS={alt:1,control:2,ctrl:2,meta:4,command:4,shift:8}
 const modBits=mods=>(mods||[]).reduce((a,m)=>a|(MOD_BITS[String(m).toLowerCase()]||0),0)
@@ -949,8 +985,9 @@ async function mouseMoveTo(wc,x,y,human){
   const cx=(sx+x)/2+rand(-dist*0.12,dist*0.12),cy=(sy+y)/2+rand(-dist*0.12,dist*0.12)
   for(let i=1;i<=steps;i++){
     const t=i/steps,e=t<0.5?2*t*t:1-Math.pow(-2*t+2,2)/2
-    const px=(1-e)*(1-e)*sx+2*(1-e)*e*cx+e*e*x+rand(-1.2,1.2)
-    const py=(1-e)*(1-e)*sy+2*(1-e)*e*cy+e*e*y+rand(-1.2,1.2)
+    // 末步精确落点(不加抖动),避免点击瞬间光标再修正跳一下
+    const px=i===steps?x:(1-e)*(1-e)*sx+2*(1-e)*e*cx+e*e*x+rand(-1.2,1.2)
+    const py=i===steps?y:(1-e)*(1-e)*sy+2*(1-e)*e*cy+e*e*y+rand(-1.2,1.2)
     await mouseEvent(wc,'mouseMoved',px,py)
     if(i%3===0||i===steps)showCursor(wc,px,py,false)
     await sleep(rand(8,26))
@@ -1031,6 +1068,7 @@ async function humanScroll(wc,parsed,human,ctx,point){
 }
 async function uploadFiles(wc,selector,files){
   const dbg=wc.debugger
+  const prev=cdpDetachTimers.get(wc);if(prev){clearTimeout(prev);cdpDetachTimers.delete(wc)}
   if(!dbg.isAttached())dbg.attach('1.3')
   try{
     const {root}=await dbg.sendCommand('DOM.getDocument',{depth:1})
@@ -1160,56 +1198,12 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
       try{
       if(prepareAutomation)prepareAutomation(entry,tab,d)
       const meta=meta0
-      // ---- 子 frame(iframe)支持:Cloudflare 验证等跨域 iframe 内容主文档
-      // 定位不到。主进程 WebFrameMain 可在任意 frame 执行定位脚本;命中 rect
-      // 加 iframe 在主视口的偏移后,真实鼠标(CDP)坐标即主视口 CSS 像素。
-      const listFrames=async()=>{
-        let frames=[]
-        try{frames=(wc.mainFrame&&wc.mainFrame.framesInSubtree)||[]}catch{}
-        let rects=[]
-        try{rects=(await js(wc,pageScript('frames',{}),ctx,'frames',4000)).frames||[]}catch{}
-        const used=new Set()
-        return frames.map((f,i)=>{
-          const url=(()=>{try{return f.url||''}catch{return ''}})()
-          const name=(()=>{try{return f.name||''}catch{return ''}})()
-          let rect=null
-          if(i>0){
-            let j=rects.findIndex((r,k)=>!used.has(k)&&r.src&&url
-              &&(url.startsWith(r.src)||r.src.startsWith(url.split('#')[0])))
-            if(j<0)j=rects.findIndex((r,k)=>!used.has(k)&&(name?r.name===name:true))
-            if(j>=0){used.add(j);rect=rects[j].rect}}
-          let crossOrigin=false
-          try{crossOrigin=i>0&&!!url&&new URL(url).origin!==new URL(wc.getURL()).origin}catch{}
-          return {index:i,url,name,isMain:i===0,rect,crossOrigin,_frame:f}
-        })
-      }
-      const publicFrames=fs=>fs.map(({_frame,...rest})=>rest)
-      const resolveFrame=async arg=>{
-        if(arg.frameUrl==null&&arg.frameIndex==null&&arg.frame==null)return null
-        const frames=await listFrames()
-        const pick=core.pickFrame(publicFrames(frames),arg)
-        if(pick.error)return {error:{ok:false,code:pick.code,layer:'automation',stage:'frame',
-          retryable:true,error:pick.error,frames:publicFrames(frames),
-          hint:'state 返回 frames 列表;用 frameIndex 精确选,或 coordinateClick 直接点 iframe rect 区域'}}
-        const hit=frames[pick.hit.index]
-        return {frame:hit._frame,info:publicFrames([hit])[0],offset:hit.rect||{x:0,y:0}}
-      }
-      const offsetRect=(rect,off)=>rect?{...rect,
-        x:Math.round((rect.x+(off?.x||0))*100)/100,
-        y:Math.round((rect.y+(off?.y||0))*100)/100}:rect
+      // iframe 边界(V1.7.22):自动化只在主文档定位/读状态,不枚举子 frame、
+      // 不向跨域 iframe 注入脚本。人机验证等 iframe 内容交用户手动完成。
       const locate=async (arg,opts={})=>{
         ctx.stage='locate'
         const preview=!!(arg.preview||arg.dryRun)
-        const fr=await resolveFrame(arg)
-        if(fr&&fr.error)return fr.error
-        const target=fr?fr.frame:wc
-        const runLocate=async a=>{
-          const r=await js(target,pageScript('locate',a),ctx,'locate',12000)
-          if(fr&&r&&typeof r==='object'){
-            if(r.rect)r.rect=offsetRect(r.rect,fr.offset)
-            for(const c of r.candidates||[])if(c.rect)c.rect=offsetRect(c.rect,fr.offset)
-            r.frame=fr.info;r.inFrame=true}
-          return r}
+        const runLocate=async a=>js(wc,pageScript('locate',a),ctx,'locate',12000)
         // 先只算候选不滚动:歧义/index 错误时页面不被滚走;判定通过后再滚到命中处取新 rect
         const r=await runLocate({...arg,scrollIntoView:false})
         if(!r.ok)return {...r,layer:r.layer||'automation',stage:r.stage||'locate',
@@ -1301,24 +1295,16 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
       const getState=async(arg={})=>{
         ctx.stage='state'
         const vp=await getViewport()
-        const frames=publicFrames(await listFrames().catch(()=>[]))
-        const fr=await resolveFrame(arg)
-        if(fr&&fr.error)return {...fr.error,frames,tabId:tab.id,member:m.code}
-        const target=fr?fr.frame:wc
         let structured=null,errors=[]
-        try{structured=await js(target,pageScript('state',{}),ctx,'state-structured',9000)}
+        try{structured=await js(wc,pageScript('state',{}),ctx,'state-structured',9000)}
         catch(e){errors.push('structured: '+String(e.message||e))}
-        if(fr&&structured){
-          for(const list of [structured.elements,structured.inputs])
-            for(const it of list||[])if(it.rect)it.rect=offsetRect(it.rect,fr.offset)
-          structured.frame=fr.info;structured.inFrame=true}
         if(structured&&!structured.errors?.length)
-          return {ok:true,...structured,frames,...viewportMeta({...vp,zoomFactor:vp.zoomFactor}),
+          return {ok:true,...structured,...viewportMeta({...vp,zoomFactor:vp.zoomFactor}),
             degraded:false,muted:meta0().muted,tabId:tab.id,member:m.code,active:entry.activeTabId===tab.id}
         if(structured?.errors?.length)errors.push(...structured.errors)
         // 单项失败不丢整层:结构化元素可用时保留,只标 degraded
         if(structured&&(structured.elements?.length||structured.text))
-          return {ok:true,...structured,frames,...viewportMeta({...vp,zoomFactor:vp.zoomFactor}),
+          return {ok:true,...structured,...viewportMeta({...vp,zoomFactor:vp.zoomFactor}),
             degraded:true,errors,muted:meta0().muted,tabId:tab.id,member:m.code,active:entry.activeTabId===tab.id}
         // 分层降级:结构化失败/部分失败 -> 纯文本兜底 -> 宿主侧元信息兜底,单项失败不拖垮整个 state
         let textState=null
@@ -1329,7 +1315,7 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
           url:base.url||meta().url,title:base.title||meta().title,
           text:base.text||'',buttons:base.buttons||[],inputs:base.inputs||[],
           elements:base.elements||[],
-          scrollableContainers:base.scrollableContainers||[],frames,
+          scrollableContainers:base.scrollableContainers||[],
           ...(base.content?{content:base.content,blankPage:!!base.blankPage}:{}),
           ...viewportMeta({...(base.viewport||vp),zoomFactor:vp.zoomFactor}),
           muted:meta0().muted,tabId:tab.id,member:m.code,active:entry.activeTabId===tab.id}
@@ -1367,7 +1353,7 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
                 activatableBasis:loc.activatableBasis}:{}),
               inferred:loc.inferred,disabled:loc.disabled,iconOnly:loc.iconOnly,
               inViewport:loc.inViewport,visible:loc.visible,occluded:loc.occluded,inShadow:loc.inShadow,
-              ...(loc.frame?{frame:loc.frame,inFrame:true}:{})},
+              },
               candidates:(loc.candidates||[]).slice(0,8),candidateCount:(loc.candidates||[]).length,...meta()}
           }else if(loc.visible===false||!loc.rect||loc.rect.width<=0||loc.rect.height<=0)
             result={ok:false,code:'not_visible',layer:'automation',stage:'click',retryable:false,
@@ -1438,7 +1424,7 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
             result={ok:!(unconfirmed&&d.requireConfirm),tag:loc.tag,text:label.slice(0,60),score:loc.score,
               matchedField:loc.matchedField,inferred:loc.inferred,iconOnly:loc.iconOnly,
               ...(activationInfo||{}),
-              inShadow:loc.inShadow,...(loc.frame?{frame:loc.frame,inFrame:true}:{}),clickedAt:{x:Math.round(p.x),y:Math.round(p.y)},
+              inShadow:loc.inShadow,clickedAt:{x:Math.round(p.x),y:Math.round(p.y)},
               coordinateSystem:core.COORDINATE_SYSTEM,
               ...(sendConfirmation?{sendConfirmation,confirmed:sendConfirmation.confirmed}:{}),
               ...(unconfirmed?{code:d.requireConfirm?'send_unconfirmed':undefined,

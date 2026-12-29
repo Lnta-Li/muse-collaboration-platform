@@ -179,28 +179,6 @@ function screenshotMapping(o={}){
       +(clip?',screenshotClip:{x:'+clip.x+',y:'+clip.y+',width:'+clip.width+',height:'+clip.height+'}':'')
       +'};或用 normalized 比例 x=px/'+iw+'。不要拿预览图的显示尺寸猜像素,也不要用 state 的预估 screenshotScale 换算本图'}
 }
-// frame 选择(纯逻辑):按 index / url 子串 / name 选子 frame;多命中报歧义不猜。
-function pickFrame(frames,query={}){
-  const list=(frames||[]).filter(f=>f&&!f.isMain)
-  const idx=query.frameIndex!=null?Number(query.frameIndex)
-    :(typeof query.frame==='number'?query.frame:null)
-  if(idx!=null){
-    const hit=(frames||[])[idx]
-    if(!hit)return {error:'frameIndex '+idx+' out of range (0..'+((frames||[]).length-1)+')',
-      code:'frame_not_found',frames:frames||[]}
-    return {hit}}
-  const q=String(query.frameUrl||query.frame||'').trim().toLowerCase()
-  if(!q)return {error:'frame query empty: pass frameUrl substring or frameIndex from state.frames',
-    code:'frame_not_found',frames:frames||[]}
-  const hits=list.filter(f=>String(f.url||'').toLowerCase().includes(q)
-    ||String(f.name||'').toLowerCase()===q)
-  if(!hits.length)return {error:'no subframe matches "'+q+'"; run state to list frames',
-    code:'frame_not_found',frames:frames||[]}
-  if(hits.length>1&&!query.allowAmbiguous)
-    return {error:'multiple subframes match "'+q+'"; pass frameIndex from state.frames',
-      code:'frame_ambiguous',frames:hits}
-  return {hit:hits[0]}
-}
 // 坐标换算:统一到视口 CSS 像素
 function toViewportPoint(d={},ctx={}){
   const x=num(d.x),y=num(d.y)
@@ -444,13 +422,13 @@ function helpDoc(){
       goto:'{action:"goto",url,tabId?,waitContent?,reloadOnBlank?} 同 open 的内容等待/白屏重载一次/blank_page 结构化报错',tabs:'列出该成员 AI 标签',
       activateTab:'{action:"activateTab",tabId} 只切 AI 窗口内标签,不抢窗口焦点',
       closeTab:'{action:"closeTab",tabId?}',
-      click:'{action:"click",text|selector,exact?,preview?/dryRun?,index?,allowAmbiguous?,role?,frameUrl?|frameIndex?} frameUrl/frameIndex 在子 frame(iframe)内定位并自动换算坐标,如 Cloudflare 复选框 click{text:"请验证您是真人",frameUrl:"challenges.cloudflare.com"} exact 只认全等;preview 只返回命中与候选不点击;多候选接近时报 ambiguous_match。评论发送键(无文字图标按钮):{action:"click",intent:"submit",nearText?:"<输入框占位/文字>",nearSelector?,allowSend:true,confirmSend?:true} 在输入框同容器内推断提交按钮(候选带 inferred 依据,歧义仍报 ambiguous);发送/发布默认拦截,明确授权才传 allowSend:true;返回 sendConfirmation{confirmed,signals},unconfirmed 时禁止盲目重试、先 state 核对防重复评论。locate/state/click/fill/type 穿透 open shadow DOM(含嵌套);closed shadow 够不到时报错提示用 coordinateClick 兜底。点击激活型懒挂载评论框(未点击只是占位 div):click text 可命中占位区并激活挂载编辑器(返回 activatable/activated/editorMounted);intent submit 的 nearText/nearSelector 未激活时报 code=input_not_activated、不匹配报 anchor_not_found,绝不静默回退搜索框等其他输入框,先 type/click 占位区激活再重试;非法 selector 报 code=invalid_selector(含 layer/stage),不吞成 not_found',
+      click:'{action:"click",text|selector,exact?,preview?/dryRun?,index?,allowAmbiguous?,role?} exact 只认全等;preview 只返回命中与候选不点击;多候选接近时报 ambiguous_match。评论发送键(无文字图标按钮):{action:"click",intent:"submit",nearText?:"<输入框占位/文字>",nearSelector?,allowSend:true,confirmSend?:true} 在输入框同容器内推断提交按钮(候选带 inferred 依据,歧义仍报 ambiguous);发送/发布默认拦截,明确授权才传 allowSend:true;返回 sendConfirmation{confirmed,signals},unconfirmed 时禁止盲目重试、先 state 核对防重复评论。locate/state/click/fill/type 穿透 open shadow DOM(含嵌套);closed shadow 够不到时报错提示用 coordinateClick 兜底。点击激活型懒挂载评论框(未点击只是占位 div):click text 可命中占位区并激活挂载编辑器(返回 activatable/activated/editorMounted);intent submit 的 nearText/nearSelector 未激活时报 code=input_not_activated、不匹配报 anchor_not_found,绝不静默回退搜索框等其他输入框,先 type/click 占位区激活再重试;非法 selector 报 code=invalid_selector(含 layer/stage),不吞成 not_found',
       coordinateClick:'{action:"coordinateClick",x,y,coordinateSpace?:"viewport|screenshot|page|normalized",screenshotWidth?,screenshotHeight?,screenshotClip?,screenshotScale?} 截图上读到的像素坐标必须传 coordinateSpace:"screenshot"+screenshotWidth/Height(screenshot 结果 image 实际宽高,降级裁剪再加 screenshotClip:clip),系统自动换算到视口 CSS 像素;或传 normalized 比例。禁止拿图片像素当 CSS 像素直点,也禁止用 state 预估 screenshotScale 换算',
       fill:'{action:"fill",text|selector,value,preview?,mode?:"paste"} 清空后真实输入;preview 只返回命中不输入;返回最终 value/placeholder/typed。text 可为点击激活型占位文字(如评论框占位):自动先点击占位区激活、等编辑器挂载再输入校验(返回 activated/activation),preview 只返回将激活的占位区(willActivate)不真点不真输入;编辑器未挂载报 editor_not_mounted',
       type:'{action:"type",text|selector,value,preview?,mode?:"paste"} 在末尾追加真实输入;占位文本不算内容,不会误删首字;preview 只返回命中不输入。占位覆盖层/兄弟/aria 已关联到编辑器 placeholder,激活后仍可按占位文字定位;tabindex=-1 的语义编辑元素不丢弃,零高但有可见占位/容器的编辑器仍算可见',
       keyboard:'{action:"keyboard",key|keys:["Control+A"]}',
       scroll:SCROLL_EXPECTED,
-      state:'结构化状态+纯文本兜底;frames 列出全部子 frame{index,url,name,rect(主视口CSS),crossOrigin}——Cloudflare 验证等 iframe 内容主文档定位不到时,先看 frames,再 click/type/state 传 frameUrl:<url子串> 或 frameIndex 在该 frame 内定位(坐标自动加 iframe 偏移换算到主视口);frame 内仍找不到报 frame_not_found/frame_ambiguous 并带 frames 列表,兜底用 coordinateClick 点 iframe 区域。(degraded:true 表示降级);含 viewport 与坐标换算。inputs 含点击激活型占位区(activatable:true/activation:"click"/placeholder/rect),可直接用其 placeholder 文字 type/click 激活。scrollableContainers(≤8,按可见面积降序)暴露内层可滚容器{descriptor,selector,rect,scrollTop/Left,scrollHeight/Width,clientHeight/Width,canScrollUp/Down}:整页不滚时先看它,再 scroll{selector:<其selector>,deltaY} 或 scroll{container:"largest"};content/blankPage 标明是否白屏。click/fill/type 定位后自动穿越全部可滚祖先把目标滚到中心并复检遮挡:被粘性头/浮层盖住时自动调整滚动偏移绕开(有界重试),仍遮挡报 code:"occluded" 并带 occluder{tag,descriptor,rect}/reveal 尝试记录,不要盲重试同一动作——先 scroll{targetSelector:<目标>,to:"top"} 或关浮层再试',
+      state:'结构化状态+纯文本兜底,只读主文档,不枚举子 frame、不向跨域 iframe(如人机验证框)注入定位脚本;验证类页面停下交用户手动完成,不要反复 state/click 试探。(degraded:true 表示降级);含 viewport 与坐标换算。inputs 含点击激活型占位区(activatable:true/activation:"click"/placeholder/rect),可直接用其 placeholder 文字 type/click 激活。scrollableContainers(≤8,按可见面积降序)暴露内层可滚容器{descriptor,selector,rect,scrollTop/Left,scrollHeight/Width,clientHeight/Width,canScrollUp/Down}:整页不滚时先看它,再 scroll{selector:<其selector>,deltaY} 或 scroll{container:"largest"};content/blankPage 标明是否白屏。click/fill/type 定位后自动穿越全部可滚祖先把目标滚到中心并复检遮挡:被粘性头/浮层盖住时自动调整滚动偏移绕开(有界重试),仍遮挡报 code:"occluded" 并带 occluder{tag,descriptor,rect}/reveal 尝试记录,不要盲重试同一动作——先 scroll{targetSelector:<目标>,to:"top"} 或关浮层再试',
       screenshot:'结果带 coordinateMapping{imageWidth,imageHeight,originCss,cssPerImagePxX/Y,howToClick} 与 image.width/height:按图上像素点击时把 howToClick 的参数原样用于 coordinateClick,不要自己估 scale。{action:"screenshot",format?:"png|jpeg",quality?,maxWidth?,clip?:{x,y,width,height},includeImage?(默认true),maxBytes?(默认700000,旧中继1MB回传上限内;中继已重启可放宽)} 直接返回 image.dataUrl(超体积预算自动转 JPEG/降质/缩放并在 convertedFrom 说明),同时保留 file/path。默认预算 30s;全屏 capture 挂起时自动降级为区域 JPEG 重试(返回 degraded/attempts/captureMs),不干等中继 60s',
       upload:'{action:"upload",files:[白名单内路径],selector?}',
       setMode:'{action:"setMode",mode:"front|float"} 悬浮窗外框固定16:9、页面按1024宽排版缩小(state视口宽≈1024,zoomFactor≈0.5,截图为小窗物理像素);用户最小化或Agent操作进行中延后应用,不拉起窗口',
@@ -459,5 +437,5 @@ function helpDoc(){
 }
 module.exports={COORDINATE_SYSTEM,ACTIONS,SCROLL_EXPECTED,invalid,parseScroll,normalizeText,
  scoreCandidate,pickCandidate,cleanEditableValue,toViewportPoint,viewportMeta,timeoutBudget,TimeoutError,helpDoc,
- scoreSubmitCandidate,judgeSendConfirmation,screenshotPlan,screenshotMaxBytes,SUBMIT_WORDS,screenshotMapping,pickFrame,
+ scoreSubmitCandidate,judgeSendConfirmation,screenshotPlan,screenshotMaxBytes,SUBMIT_WORDS,screenshotMapping,
  planReveal,judgeBlankPage,isScrollableMetrics,rankScrollableContainers}

@@ -1140,7 +1140,14 @@ async function lazyExecutorTests(){
  assert.ok(auto.includes('width="30" height="30" viewBox="0 0 256 256"'),'cursor 30px')
  assert.ok(auto.includes("x-4.4")&&auto.includes("y-3.4"),'cursor hotspot offset')
  assert.ok(auto.includes('left:-2.6px;top:-3.6px'),'ripple centered on hotspot')
+ assert.ok(auto.includes('box-sizing:border-box'),'ripple border-box so center is hotspot')
  assert.ok(auto.includes('transform-origin:4.4px 3.4px'),'click scale pivot at tip')
+ // V1.7.24:缩放必须在内层,外层独立 scale 会连位移一起缩放导致尖端左上跳
+ assert.ok(auto.includes('__ai_cursor_inner'),'cursor inner scale layer')
+ assert.ok(!auto.includes("d.animate([{scale:"),'no independent scale on translated outer')
+ assert.ok(auto.includes("inner.animate([{transform:'scale(1)'"),'shrink-rebound on inner')
+ assert.ok(auto.includes('getAnimations())a.cancel()'),'rapid clicks cancel prior animation')
+ assert.ok(auto.includes('prefers-reduced-motion'),'reduced motion respected')
  for(const f of ['ai-cursor.png','ai-cursor.svg']){
    const fp=path2.join(__dirname,'assets',f)
    assert.ok(fs2.existsSync(fp)&&fs2.statSync(fp).size>500,'cursor asset '+f)}
@@ -1218,7 +1225,7 @@ async function globalWhitelistTests(){
  n++;console.log('PASS global whitelist applies to any member, outside blocked')
 }
 
-// ---- V1.7.18:坐标映射/frame 选择/悬浮滚动条/密码箱合并/输入字体/弹窗阴影 ----
+// ---- V1.7.18:坐标映射/悬浮滚动条/密码箱合并/输入字体/弹窗阴影(V1.7.22 移除 frame 定位) ----
 {const fs2=require('fs'),path2=require('path')
  const core=require('./automation-core.cjs')
  // 截图像素 -> CSS:图片宽高推导(maxBytes 缩放后仍准),不依赖预估 scale
@@ -1242,17 +1249,21 @@ async function globalWhitelistTests(){
  const meta=core.viewportMeta({width:1600,height:900,devicePixelRatio:1.25,zoomFactor:1})
  assert.equal(meta.screenshotScaleIsEstimate,true,'state scale flagged estimate')
  n++;console.log('PASS screenshot coordinate mapping (image-size/clip/float)')
- // frame 选择:cloudflare 子 frame 命中,多命中歧义,无命中带列表
- const frames=[{index:0,isMain:true,url:'https://example.com/'},
-   {index:1,url:'https://challenges.cloudflare.com/cdn-cgi/challenge',name:''},
-   {index:2,url:'https://ads.example.com/banner',name:'ad'},{index:3,url:'https://www.example.com/embed',name:''}]
- assert.equal(core.pickFrame(frames,{frameUrl:'cloudflare'}).hit.index,1)
- assert.equal(core.pickFrame(frames,{frameIndex:2}).hit.name,'ad')
- assert.equal(core.pickFrame(frames,{frameUrl:'example.com'}).code,'frame_ambiguous')
- assert.equal(core.pickFrame(frames,{frameUrl:'nope'}).code,'frame_not_found')
+ // V1.7.22:frame 定位已移除——自动化不得枚举子 frame/向子 frame 执行脚本/
+ // 接受 frameUrl/frameIndex 定向;坐标映射保留。help 不得再宣传验证框点击。
  const auto=fs2.readFileSync(path2.join(__dirname,'automation.cjs'),'utf8')
- assert.ok(auto.includes('framesInSubtree')&&auto.includes('coordinateMapping'),'frame enumeration + mapping in executor')
- n++;console.log('PASS frame pick (cloudflare/ambiguous/not-found)')
+ const coreSrc=fs2.readFileSync(path2.join(__dirname,'automation-core.cjs'),'utf8')
+ for(const src of [auto,coreSrc]){
+   assert.ok(!src.includes('framesInSubtree'),'no subframe enumeration in automation')
+   assert.ok(!src.includes('frameUrl')&&!src.includes('frameIndex'),'no frame targeting params')
+   assert.ok(!src.includes('pickFrame')&&!src.includes('resolveFrame')&&!src.includes('listFrames'),'no frame resolver')
+   assert.ok(!/\.frame\.executeJavaScript|fr\.frame|target=fr/.test(src),'no subframe executeJavaScript')
+ }
+ assert.equal(core.pickFrame,undefined,'pickFrame export removed')
+ assert.ok(auto.includes('coordinateMapping'),'coordinate mapping kept in executor')
+ const help=core.helpDoc()
+ assert.ok(!JSON.stringify(help).includes('frameUrl')&&!JSON.stringify(help).includes('challenges.cloudflare'),'help has no frame targeting')
+ n++;console.log('PASS frame targeting removed (no subframe exec/enumeration), mapping kept')
  // 悬浮滚动条隐藏:仅 float 注入、切回移除、导航重申
  const wb=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
  assert.ok(wb.includes('FLOAT_HIDE_SCROLLBAR_CSS')&&wb.includes('removeInsertedCSS'),'float scrollbar hide/remove')
@@ -1313,6 +1324,31 @@ async function globalWhitelistTests(){
  assert.ok(wb2.includes("op==='updateCheck'")&&wb2.includes('checkForUpdate'),'update wiring')
  assert.ok(settings.includes('检查更新')&&settings.includes('updateSeen'),'about update UI')
  n++;console.log('PASS updater version/asset/dot/script')
+}
+
+// ---- V1.7.23:UA 全帧一致 / preload 子 frame 懒激活 / CDP 空闲释放 / 光标自清理 ----
+// 背景:session.setUserAgent 剥 UA 只作用于主框架与请求头,子 frame 的
+// navigator.userAgent 仍带应用名+Electron,与主框架不一致(本地实测);
+// userAgentFallback 是唯一全帧一致入口。验证类 iframe 无密码框时 preload
+// 零足迹;CDP 不再长期 attach;AI 光标用完移除节点与全局。
+{const fs2=require('fs'),path2=require('path')
+ const read=f=>fs2.readFileSync(path2.join(__dirname,f),'utf8')
+ const sessions=read('sessions.cjs'),wb=read('workbench.cjs'),observe=read('observe.cjs'),auto=read('automation.cjs')
+ assert.ok(sessions.includes('app.userAgentFallback=cleanUserAgent()'),'UA fallback installed')
+ assert.ok(sessions.includes("process.versions.chrome"),'UA chrome version from bundled Chromium')
+ assert.ok(!/replace\(\/\\sElectron/.test(sessions),'no regex UA strip (subframes cannot be stripped)')
+ assert.ok(sessions.includes('s.setUserAgent(cleanUserAgent(),langs)'),'session UA same source + acceptLanguages')
+ assert.ok(sessions.includes('getPreferredSystemLanguages'),'acceptLanguages from system preferences')
+ const fbAt=wb.indexOf('installUserAgentFallback()'),readyAt=wb.indexOf('app.whenReady()')
+ assert.ok(fbAt>0&&readyAt>0&&fbAt<readyAt,'fallback installed before app ready')
+ assert.ok(observe.includes('if(process.isMainFrame)addEventListener(\'message\''),'takeover listener main-frame only')
+ assert.ok(observe.includes('function activatePasswordFill()'),'password fill wrapped for lazy activation')
+ assert.ok(observe.includes("document.querySelector('input[type=password]')"),'subframe activation gated on password field')
+ assert.ok(observe.includes('if(process.isMainFrame)activatePasswordFill()'),'main frame activates immediately')
+ assert.ok(auto.includes('scheduleCdpDetach')&&auto.includes('wc.debugger.detach()'),'CDP idle detach')
+ assert.ok(!auto.includes("sendCommand('Runtime.")&&!auto.includes("sendCommand('Page.")&&!auto.includes("sendCommand('Network."),'no extra CDP domains enabled')
+ assert.ok(auto.includes('d.remove()')&&auto.includes('delete window.__aiCursor'),'cursor overlay self-cleanup')
+ n++;console.log('PASS V1.7.23 UA fallback/preload lazy/CDP detach/cursor cleanup wiring')
 }
 
 executorTests().then(lazyExecutorTests).then(blankExecutorTests).then(globalWhitelistTests).then(()=>{console.log(`ALL PASS (${n})`)}).catch(e=>{console.error(e);process.exit(1)})

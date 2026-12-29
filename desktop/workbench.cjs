@@ -21,7 +21,8 @@ const logCrash=(kind,e)=>{try{fs.appendFileSync(path.join(home,'error.log'),
  JSON.stringify({at:new Date().toISOString(),kind,error:String(e&&e.stack||e)})+'\n')}catch{}}
 process.on('uncaughtException',e=>logCrash('uncaughtException',e))
 process.on('unhandledRejection',e=>logCrash('unhandledRejection',e))
-const {installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}=require('./sessions.cjs')
+const {installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission,installUserAgentFallback}=require('./sessions.cjs')
+installUserAgentFallback() // app ready/建窗前:UA 全帧(主+子 frame+请求头)一致,见 sessions.cjs
 initPermissions(home)
 app.setPath('userData',home)
 app.setPath('sessionData',home)

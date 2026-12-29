@@ -1,5 +1,34 @@
 'use strict'
-const {session,dialog,desktopCapturer}=require('electron')
+const {app,session,dialog,desktopCapturer}=require('electron')
+// UA 单一事实源:与内置 Chromium 版本一致的纯 Chrome UA(不带应用名/版本、
+// 不带 Electron token——muse.ai 按 UA 拦未知应用名)。
+// 关键:session/webContents.setUserAgent 只改主框架 navigator.userAgent 与
+// HTTP 请求头,子 frame(跨域 iframe)的 navigator.userAgent 仍是默认 UA
+// (带应用名/版本+Electron),与主框架/请求头不一致——验证类 iframe 内读到的
+// 就是这份不一致的 UA(本地实测)。app.userAgentFallback 是唯一让主框架、
+// 全部子 frame 与请求头一致的入口,必须在 app ready/建窗前设置。
+function cleanUserAgent(){
+  const platform=process.platform==='darwin'?'Macintosh; Intel Mac OS X 10_15_7'
+    :process.platform==='linux'?'X11; Linux x86_64'
+    :process.arch==='arm64'?'Windows NT 10.0; ARM64':'Windows NT 10.0; Win64; x64'
+  return 'Mozilla/5.0 ('+platform+') AppleWebKit/537.36 (KHTML, like Gecko) Chrome/'
+    +(process.versions.chrome||'')+' Safari/537.36'
+}
+let fallbackInstalled=false
+function installUserAgentFallback(){
+  if(fallbackInstalled)return app.userAgentFallback
+  fallbackInstalled=true
+  try{app.userAgentFallback=cleanUserAgent()}catch{}
+  return app.userAgentFallback
+}
+// Accept-Language 与 navigator.languages 对齐(默认只发 app locale 一项,
+// 与 JS 侧语言列表不一致):locale + 系统偏好语言,去重保序。
+function acceptLanguages(){
+  try{
+    const list=[app.getLocale(),...(app.getPreferredSystemLanguages?.()||[])].filter(Boolean)
+    return [...new Set(list)].join(',')||undefined
+  }catch{return undefined}
+}
 const path=require('node:path'),fs=require('node:fs')
 const origins=['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://www.facebook.com','https://www.instagram.com','https://auth.meta.com']
 const stores=new Map()
@@ -78,8 +107,11 @@ function installPermissions(s){
 function prefs(id){
   if(!stores.has(id)){
     const s=session.fromPartition(id)
-    // muse.ai 按 UA 拦未知应用名(发行版 package.json 的 name/version 会进 UA,返回 4xx);统一成纯 Chrome UA
-    s.setUserAgent(s.getUserAgent().replace(/\sElectron\/[\d.]+/,'').replace(/\s[^\s/]+\/[\d.]+(?=\sChrome\/)/,''))
+    // 与 userAgentFallback 同一 UA(全帧一致,见文件头)+ 对齐的 Accept-Language。
+    // 不再正则剥默认 UA:子 frame 剥不到,只会造成内外不一致。
+    const langs=acceptLanguages()
+    if(langs)s.setUserAgent(cleanUserAgent(),langs)
+    else s.setUserAgent(cleanUserAgent())
     installPermissions(s)
     s.on('will-download',(event,item,wc)=>{
       if(!handleDownload||!wc||wc.isDestroyed())return event.preventDefault()
@@ -127,4 +159,5 @@ function isMuse(wc){
 
 
 
-module.exports={installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission}
+module.exports={installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission,
+  cleanUserAgent,installUserAgentFallback,acceptLanguages}

@@ -1,8 +1,9 @@
 'use strict'
 // Sandboxed, isolated preload. No page-facing API, message text or media URLs.
 const {ipcRenderer}=require('electron')
-// AI 操作接管/交还:页面特效胶囊按钮经 postMessage 通知主进程(仅暂停/继续,低风险)
-addEventListener('message',e=>{
+// AI 操作接管/交还:页面特效胶囊按钮经 postMessage 通知主进程(仅暂停/继续,低风险)。
+// 胶囊只在主文档,子 frame 不装监听(跨域 iframe 零足迹)。
+if(process.isMainFrame)addEventListener('message',e=>{
   if(e.source===window&&e.data&&(e.data.__aiTakeover==='takeover'||e.data.__aiTakeover==='return'))
     ipcRenderer.send('ai-takeover',e.data.__aiTakeover)
 })
@@ -88,9 +89,11 @@ if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai','data:'].includ
   },{once:true})
 }
 // ===== 内建浏览器多站点密码:输入框旁下拉填充(Edge式),多步登录跨页跟随 =====
-// Runs in every frame (nodeIntegrationInSubFrames) so iframe logins work too;
-// credentials are keyed by this frame's origin and checked again in main.
-if(/^https?:$/.test(location.protocol)){
+// 主框架直接激活。子 frame(跨域 iframe)默认不装任何监听、不读
+// sessionStorage、不发 IPC——验证类 iframe 没有密码框,保持零足迹;真正的
+// iframe 登录出现密码框时才激活(credentials keyed by frame origin,
+// checked again in main)。
+function activatePasswordFill(){
   const USER_HINT=/user|login|account|email|e-mail|phone|mobile|账号|帐号|账户|邮箱|邮件|手机|用户名|登录名/i
   const OTP_HINT=/one-time|otp|verify|verification|captcha|验证码|校验码/i
   const visible=el=>!!el&&el.isConnected&&!el.disabled&&el.type!=='hidden'&&
@@ -223,10 +226,15 @@ if(/^https?:$/.test(location.protocol)){
       if(active&&kindOf(active)&&anchor!==active)show(active)
     }else if(box)place()
   }
-  addEventListener('DOMContentLoaded',()=>{
+  // 子 frame 懒激活时 DOMContentLoaded 可能已过,直接启动;主框架 preload
+  // 在解析期运行,等 DOMContentLoaded 再 observe body。
+  const startWatch=()=>{
+    if(!document.body)return
     new MutationObserver(watch).observe(document.body,{childList:true,subtree:true})
     watch()
-  },{once:true})
+  }
+  if(document.readyState==='loading')addEventListener('DOMContentLoaded',startWatch,{once:true})
+  else startWatch()
   // Capture for save prompt: same-page or multi-step (username from step 1).
   let captured=''
   const capture=()=>{
@@ -247,4 +255,25 @@ if(/^https?:$/.test(location.protocol)){
     if(e.target?.closest?.('button,[type=submit],[role=button]'))setTimeout(capture,0)
   },true)
   addEventListener('keydown',e=>{if(e.key==='Enter'&&isPassword(e.target))capture()},true)
+}
+if(/^https?:$/.test(location.protocol)){
+  if(process.isMainFrame)activatePasswordFill()
+  else{
+    // 子 frame 懒激活:只留一个轻量 MutationObserver 等密码框出现;
+    // 在此之前不装 focus/click/keydown/input/submit 监听、不碰
+    // sessionStorage、不发 IPC。无密码框的 iframe(验证/广告/嵌入)零足迹。
+    let activated=false
+    const tryActivate=()=>{
+      if(activated)return true
+      if(!document.querySelector('input[type=password]'))return false
+      activated=true;activatePasswordFill();return true
+    }
+    const arm=()=>{
+      if(tryActivate())return
+      const mo=new MutationObserver(()=>{if(tryActivate())mo.disconnect()})
+      mo.observe(document.documentElement,{childList:true,subtree:true})
+    }
+    if(document.readyState==='loading')addEventListener('DOMContentLoaded',arm,{once:true})
+    else arm()
+  }
 }
