@@ -17,6 +17,7 @@ class Accounts{
       CREATE TABLE IF NOT EXISTS migration(version INTEGER PRIMARY KEY);`)
     const cols=this.db.prepare('PRAGMA table_info(accounts)').all().map(c=>c.name)
     if(!cols.includes('fileWhitelist'))this.db.exec("ALTER TABLE accounts ADD COLUMN fileWhitelist TEXT NOT NULL DEFAULT '[]'")
+    if(!cols.includes('pending'))this.db.exec("ALTER TABLE accounts ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
     if(!this.db.prepare('SELECT 1 FROM migration WHERE version=1').get())this.importLegacy(home)
   }
   importLegacy(home){
@@ -47,7 +48,7 @@ class Accounts{
     }catch(e){this.db.exec('ROLLBACK');throw e}
   }
   list(){
-    return this.db.prepare("SELECT uuid AS id,code,partition,alias,hidden,snapshot,avatar,lastActivity,fileWhitelist FROM accounts ORDER BY code='MAIN' DESC,rowid").all()
+    return this.db.prepare("SELECT uuid AS id,code,partition,alias,hidden,snapshot,avatar,lastActivity,fileWhitelist,pending FROM accounts ORDER BY code='MAIN' DESC,rowid").all()
       .map(m=>({...m,main:m.code==='MAIN',snapshot:JSON.parse(m.snapshot),fileWhitelist:JSON.parse(m.fileWhitelist||'[]')}))
   }
   add(label){
@@ -55,9 +56,29 @@ class Accounts{
     if(all.filter(m=>!m.hidden).length>=10)throw Error('Limit')
     const id=randomUUID(),n=all.length
     const code=Array.from('BCDEFGHIJKLMNOPQRSTUVWXYZ').find(c=>!all.some(m=>m.code===c))||'M-'+(n+1)
-    this.db.prepare('INSERT INTO accounts(uuid,code,partition,alias) VALUES(?,?,?,?)')
+    this.db.prepare('INSERT INTO accounts(uuid,code,partition,alias,pending) VALUES(?,?,?,?,1)')
       .run(id,code,'persist:workspace-'+id,alias(label))
     return this.list().find(m=>m.id===id)
+  }
+  // Empty = never logged in: no identity in snapshot, no avatar/activity.
+  // Pending (just added, login unfinished) accounts count regardless of
+  // alias; pre-existing empties only with a default alias, so a renamed
+  // account Leo prepared on purpose is never auto-removed.
+  isEmpty(m){
+    if(m.main)return false
+    const q=m.snapshot||{}
+    if(q.email||q.name||q.state==='已登录'||m.avatar||m.lastActivity)return false
+    return !!m.pending||!m.alias||m.alias==='待登录账号'||/^成员\s*[A-Z]$/.test(m.alias)
+  }
+  removeEmpty(m){
+    if(!this.isEmpty(m))return false
+    this.db.prepare('DELETE FROM accounts WHERE uuid=?').run(m.id)
+    return true
+  }
+  cleanupEmpty(){
+    const removed=[]
+    for(const m of this.list())if(!m.hidden&&this.removeEmpty(m))removed.push(m.id)
+    return removed
   }
   rename(m,value){
     const label=alias(value)
@@ -81,6 +102,9 @@ class Accounts{
     m.lastActivity=now
   }
   save(m,q,avatar=m.avatar){
+    if(m.pending&&(q.email||q.name||q.state==='已登录')){
+      this.db.prepare('UPDATE accounts SET pending=0 WHERE uuid=?').run(m.id);m.pending=0
+    }
     const json=JSON.stringify(q),diff=avatar!==m.avatar
     if(!diff&&JSON.stringify(m.snapshot)===json)return false
     if(diff)this.db.prepare('UPDATE accounts SET snapshot=?,avatar=? WHERE uuid=?').run(json,avatar,m.id)

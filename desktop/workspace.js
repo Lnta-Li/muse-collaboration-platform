@@ -111,7 +111,8 @@ function avatar(container,id){
  container.title=s.avatarFailures?'头像同步失败，稍后重试':s.avatar?'Muse 头像':'等待同步头像'
 }
 async function closeTab(id){
- await call('close',{id});opened.delete(id)
+ const r=await call('close',{id});opened.delete(id)
+ if(r?.removed){await reloadModel();if(selected===id)selected=mainId();drawTabs();render();if(!mode)return show(selected);return}
  closedTabs.push(id)
  if(closedTabs.length>20)closedTabs.shift()
  if(selected===id){selected=mainId();if(!mode)return show(selected)}
@@ -386,24 +387,13 @@ function trigger(k){
    await show(ids[(ids.indexOf(selected)+(k==='next'?1:-1)+ids.length)%ids.length])
  })
 }
-async function prepareDialog(){
- if(mode)return
- const back=selected
- await center()
- $('dialog').addEventListener('close',()=>{
-   if(mode&&!pendingActions.length&&back===selected&&opened.has(back))pendingActions.push({id:back,op:'activate'})
- },{once:true})
-}
 const pendingActions=[]
 function processActions(){
  if(!pendingActions.length||!model||$('dialog').open||busy)return
  const {id,op}=pendingActions.shift()
  if(!member(id)||member(id).hidden)return processActions()
  run(async()=>{
-   if(op==='password'){
-     await prepareDialog()
-     await entry(id,true)
-   }else if(op==='close')await closeTab(id)
+   if(op==='close')await closeTab(id)
    else await show(id)
  })
 }
@@ -425,8 +415,8 @@ desk.status((id,data)=>{
  if(!model)return
  if(data.find&&id===selected&&!mode){findBox.hidden=false;query.focus();query.select();return}
  if(data.found&&id===selected){match.textContent=data.found.count?data.found.current+'/'+data.found.count:'无结果';return}
- if(data.activate||data.closeTab||data.passwordChanged){
-   pendingActions.push({id,op:data.passwordChanged?'password':data.closeTab?'close':'activate'})
+ if(data.activate||data.closeTab){
+   pendingActions.push({id,op:data.closeTab?'close':'activate'})
    return processActions()
  }
  if(data.downloads)paintDownloads(data.downloads)

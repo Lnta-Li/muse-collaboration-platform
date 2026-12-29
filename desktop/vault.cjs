@@ -20,6 +20,8 @@ class Vault{
       if(fs.existsSync(backup))backup=legacy+'.bak-'+Date.now()
       try{fs.renameSync(legacy,backup)}catch{}
     }
+    // Run legacy-credential unification at startup, not on first use.
+    try{if(fs.existsSync(this.file))this.load()}catch{}
   }
   load(){
     if(this.data)return this.data
@@ -27,33 +29,36 @@ class Vault{
     if(!fs.existsSync(this.file))return this.data={version:2,items:{},sites:{},never:{}}
     const data=JSON.parse(this.safe.decryptString(fs.readFileSync(this.file)))
     if(data.version!==2||typeof data.items!=='object'||!data.items)throw Error()
-    data.sites=data.sites||{};data.never=data.never||{};return this.data=data
+    data.sites=data.sites||{};data.never=data.never||{}
+    // Unify: legacy per-member Muse credential (items) migrates into the
+    // generic website-password store as muse.ai, same as any other site.
+    const legacy=Object.entries(data.items)
+    if(legacy.length){
+      try{const bak=this.file+'.bak-pre-unify';if(!fs.existsSync(bak))fs.copyFileSync(this.file,bak)}catch{}
+      for(const [id,c] of legacy){
+        try{
+          const item=credentials(c.login,c.password)
+          const mine={...(data.sites[id]||{})}
+          const origin='https://muse.ai'
+          const list=(Array.isArray(mine[origin])?mine[origin]:mine[origin]?[mine[origin]]:[])
+          if(!list.some(x=>x.login===item.login))mine[origin]=[{...item,updated:Date.now()},...list]
+          data.sites={...data.sites,[id]:mine}
+        }catch{}
+      }
+      data.items={}
+      this.data=data
+      this.commit(data)
+      return this.data
+    }
+    return this.data=data
   }
-  state(){
-    let saved=[]
-    try{saved=Object.keys(this.load().items)}catch{}
-    return {available:this.safe.isEncryptionAvailable(),saved}
-  }
+  state(){return {available:this.safe.isEncryptionAvailable()}}
   commit(data){
     const tmp=this.file+'.'+randomBytes(8).toString('hex')+'.tmp'
     const ciphertext=this.safe.encryptString(JSON.stringify(data))
     fs.writeFileSync(tmp,ciphertext,{flag:'wx',mode:0o600,flush:true})
     fs.renameSync(tmp,this.file)
     this.data=data
-  }
-  save(id,input){
-    const item=credentials(input.login,input.password)
-    const data=this.load()
-    this.commit({...data,version:2,items:{...data.items,[id]:item}})
-  }
-  remove(id){
-    const data=this.load()
-    const items={...data.items}
-    delete items[id]
-    this.commit({...data,version:2,items})
-  }
-  loginHint(id){
-    return this.load().items[id]?.login||''
   }
   // Sites hold one credential per (origin, login); older vaults stored a
   // single object per origin, read both shapes.
@@ -92,11 +97,6 @@ class Vault{
     const data=this.load()
     const never={...data.never,[id]:[...new Set([...(data.never[id]||[]),origin])]}
     this.commit({...data,version:2,never})
-  }
-  use(id){
-    const c=this.load().items[id]
-    if(!c)throw Error()
-    return credentials(c.login,c.password)
   }
 }
 module.exports={Vault,credentials}

@@ -6,31 +6,6 @@ addEventListener('message',e=>{
   if(e.source===window&&e.data&&(e.data.__aiTakeover==='takeover'||e.data.__aiTakeover==='return'))
     ipcRenderer.send('ai-takeover',e.data.__aiTakeover)
 })
-// Observe success messages only. Never inspect values, submitted data or OTPs.
-if(process.isMainFrame&&(['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://auth.meta.com','https://accountscenter.meta.com','https://accountscenter.facebook.com'].includes(location.origin)||location.protocol==='data:')){
- addEventListener('DOMContentLoaded',()=>{
-   const success=/^(?:(?:你的|您的)?密码(?:已(?:成功)?(?:修改|更新|更改|设置|重置)|(?:修改|更新|更改|设置|重置)成功)|(?:你|您)已(?:经)?(?:成功)?(?:修改|更新|更改|设置|重置)(?:了)?(?:你的|您的)?密码|(?:your )?password (?:has been |was )?(?:successfully )?(?:changed|updated|set|reset)(?: successfully)?|you(?:'ve| have) (?:successfully )?(?:changed|updated|set|reset) your password)[!！。.]?$/i
-   const selector='[role=alert],[role=status],[role=dialog],[role=alertdialog],[data-testid*=toast],dialog[open],h1,h2'
-   const check=el=>{
-     if(!el||!el.isConnected||el.closest('[role=log],article,[data-message-id],[contenteditable=true]')||!el.getClientRects().length)return
-     if((el.innerText||'').split(/\n/).slice(0,3).some(t=>success.test(t.trim())))ipcRenderer.send('password-confirmed')
-   }
-   const watch=new MutationObserver(changes=>{
-     const found=new Set()
-     for(const c of changes){
-       found.add((c.target.parentElement?.closest(selector)))
-       if(c.target.nodeType===1&&c.target.matches(selector))found.add(c.target)
-       for(const n of c.addedNodes)if(n.nodeType===1){
-         if(n.matches(selector))found.add(n)
-         n.querySelectorAll(selector).forEach(x=>found.add(x))
-       }
-     }
-     found.forEach(check)
-   })
-   watch.observe(document.body,{subtree:true,childList:true,characterData:true})
-   document.querySelectorAll(selector).forEach(check)
- },{once:true})
-}
 if(process.isMainFrame&&['https://muse.ai','https://www.muse.ai','data:'].includes(location.origin==='null'?location.protocol:location.origin)){
   const emit=(type,value)=>ipcRenderer.send('muse-signal',type,value)
   const sendAction=e=>{

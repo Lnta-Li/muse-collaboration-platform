@@ -362,18 +362,6 @@ function attach(m,wc){
  wc.on('did-start-navigation',e=>{if(e.isMainFrame&&!e.isSameDocument)ready=false})
  wc.once('destroyed',()=>sources.delete(wc.id))
 }
-const passwordPrompts=new Map()
-ipcMain.on('password-confirmed',e=>{
- if(closing||!win||win.isDestroyed()||e.senderFrame!==e.sender.mainFrame)return
- const host=findTabByWc(e.sender)
- const m=host?.tab.member||sources.get(e.sender.id)?.m
- if(!m||m.hidden)return
- const origin=new URL(e.senderFrame.url).origin
- if(!test&&!['https://muse.ai','https://www.muse.ai','https://auth.muse.ai','https://auth.meta.com','https://accountscenter.meta.com','https://accountscenter.facebook.com'].includes(origin))return
- if(Date.now()-(passwordPrompts.get(m.id)||0)<60000)return
- passwordPrompts.set(m.id,Date.now())
- notify(m.id,{passwordChanged:true});if(win.isMinimized()||!win.isFocused())try{win.flashFrame(true)}catch{} // 只提醒,不抢用户焦点
-})
 ipcMain.on('muse-signal',(e,type,value)=>{
  if(closing||e.senderFrame!==e.sender.mainFrame||(!test&&!isMuse(e.sender)))return
  const source=sources.get(e.sender.id)
@@ -641,12 +629,6 @@ async function handle(d){
    ui.fileWhitelist=cleanWhitelist([...(ui.fileWhitelist||[]),r.filePaths[0]])
    saveUi(true);return ui.fileWhitelist
  }
- if(d.op==='vault')return vault.state()
- if(d.op==='loginHint'){
-   const m=members.get(d.id)
-   if(!m||m.hidden)throw Error()
-   return m.snapshot.email||vault.loginHint(m.id)
- }
  if(d.op==='permissions')return getPermissions()
  if(d.op.startsWith('relay')){
    try{
@@ -726,14 +708,11 @@ async function handle(d){
    return true
  }
  const m=members.get(d.id)
- if(!m||m.hidden&&d.op!=='forget')throw Error() // 已移除账号不提供恢复
+ if(!m||m.hidden)throw Error() // 已移除账号不提供恢复
  switch(d.op){
-   case 'store':vault.save(m.id,d);return vault.state()
-   case 'forget':vault.remove(m.id);return vault.state()
    case 'signin':{
      if(signing)throw Error()
-     const saved=!!d.saved
-     const c=saved?vault.use(m.id):credentials(d.login,d.password)
+     const c=credentials(d.login,d.password)
      delete d.password
      delete d.login
      select(m,true)
@@ -745,7 +724,14 @@ async function handle(d){
      return true
    }
    case 'select': select(m);break
-   case 'close': if(m.main)throw Error();closeView(m.id);break
+   case 'close':{
+     if(m.main)throw Error()
+     closeView(m.id)
+     // Added but closed before login finished: drop the empty account
+     // instead of leaving a blank card in the collaboration center.
+     if(db.removeEmpty(m)){members.delete(m.id);ui.opened=ui.opened.filter(x=>x!==m.id);delete ui.urls[m.id];saveUi(true);return {removed:true}}
+     break
+   }
    case 'archive':
      db.hide(m,true);runner.drop(m.id);alerts.dismiss(m.id);closeView(m.id)
      for(const b of [...browserWindows.values()])
@@ -1864,24 +1850,32 @@ ipcMain.handle('browser-panel',async(e,d)=>{
 const validOrigin=(e,origin)=>{
   try{return new URL(e.senderFrame?.url||e.sender.getURL()).origin===origin&&/^https?:\/\//.test(origin)}catch{return false}
 }
+// Generic website passwords apply everywhere, including the member's own
+// Muse page: resolve the member from a browser tab or the member main view.
+function credentialMember(wc){
+  const found=findTabByWc(wc)
+  if(found)return {m:found.tab.member,host:hostWin(found.entry)}
+  const m=sources.get(wc.id)?.m
+  return m&&!m.hidden?{m,host:win}:null
+}
 ipcMain.handle('site-credential-offer',(e,origin)=>{
-  const found=findTabByWc(e.sender)
+  const found=credentialMember(e.sender)
   if(!found||!validOrigin(e,origin))return null
-  try{return {accounts:vault.siteAccounts(found.tab.member.id,origin).map(c=>c.login)}}catch{return null}
+  try{return {accounts:vault.siteAccounts(found.m.id,origin).map(c=>c.login)}}catch{return null}
 })
 ipcMain.handle('site-credential-fill',(e,origin,login)=>{
-  const found=findTabByWc(e.sender)
+  const found=credentialMember(e.sender)
   if(!found||!validOrigin(e,origin))return null
   try{
-    const c=vault.siteGet(found.tab.member.id,origin,typeof login==='string'?login:undefined)
+    const c=vault.siteGet(found.m.id,origin,typeof login==='string'?login:undefined)
     return c?{login:c.login,password:c.password}:null
   }catch{return null}
 })
 ipcMain.on('site-credential-captured',async(e,d)=>{
   try{fs.appendFileSync(path.join(home,'automation-log.jsonl'),JSON.stringify({at:new Date().toISOString(),action:'site-capture',origin:d?.origin,hasLogin:!!d?.login})+'\n')}catch{}
-  const found=findTabByWc(e.sender)
+  const found=credentialMember(e.sender)
   if(!found||!validOrigin(e,d?.origin))return
-  const m=found.tab.member,origin=d.origin
+  const m=found.m,origin=d.origin
   let existing=null
   try{
     if(vault.siteNever(m.id,origin))return
@@ -1889,7 +1883,7 @@ ipcMain.on('site-credential-captured',async(e,d)=>{
   }catch(err){try{fs.appendFileSync(path.join(home,'automation-log.jsonl'),JSON.stringify({at:new Date().toISOString(),action:'site-load-error',error:String(err?.message||err),encryption:vault.safe.isEncryptionAvailable()})+'\n')}catch{};return}
   if(existing&&existing.login===d.login&&existing.password===d.password)return
   const host=new URL(origin).host
-  const {response}=test&&process.env.LAB_DIALOG_RESPONSE!==undefined?{response:Number(process.env.LAB_DIALOG_RESPONSE)}:await dialog.showMessageBox(hostWin(found.entry),{
+  const {response}=test&&process.env.LAB_DIALOG_RESPONSE!==undefined?{response:Number(process.env.LAB_DIALOG_RESPONSE)}:await dialog.showMessageBox(found.host,{
     type:'question',title:'保存密码',
     message:(existing?'更新':'保存')+' '+host+' 的账号密码到「'+memberLabel(m)+'」？',
     detail:'账号:'+d.login+'\n仅保存在本机加密密码箱,按身份隔离。',
@@ -2011,7 +2005,9 @@ app.whenReady().then(async()=>{
  })
  vault=new Vault(home,safeStorage)
  db=new Accounts(home)
+ db.cleanupEmpty() // drop never-logged-in empty accounts (e.g. added then closed)
  for(const m of db.list())members.set(m.id,m)
+ ui.opened=ui.opened.filter(id=>members.has(id))
  if(ui.fileWhitelist===null){
    // 旧版每成员白名单 -> 全局并集去重;之后以全局为准,删空也不会再迁移回来。
    ui.fileWhitelist=unionWhitelist([...members.values()].map(m=>m.fileWhitelist))

@@ -74,10 +74,11 @@ async function main(){
   assert(emptyH>=50,'empty row height like normal row: '+emptyH)
   await p.screenshot({path:path.join(shotDir,'02-成员账号.png')})
   // 密码箱已并入成员账号已保存的密码,无独立分类
-  assert(membersText.includes('已保存的密码')&&membersText.includes('Muse 登录'),'vault merged into members')
+  assert(membersText.includes('已保存的密码'),'saved passwords in members')
+  assert(!membersText.includes('Muse 登录')&&!membersText.includes('已保存密码登录')&&!membersText.includes('· 未保存'),'no muse login row or unsaved entry')
   const inputFont=await p.evaluate(()=>{const el=document.querySelector('#settingsPage input:not([type=checkbox])');const cs=getComputedStyle(el);return{weight:cs.fontWeight,size:cs.fontSize}})
   assert.equal(inputFont.weight,'400','settings input regular weight: '+JSON.stringify(inputFont))
-  console.log('PASS vault merged + input font',JSON.stringify(inputFont))
+  console.log('PASS unified passwords + input font',JSON.stringify(inputFont))
   // 隐私
   await p.getByRole('button',{name:'隐私与权限'}).click();await sleep(600)
   assert(await p.evaluate(()=>document.querySelector('#settingsPage').textContent.includes('麦克风')))

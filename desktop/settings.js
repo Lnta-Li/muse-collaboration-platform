@@ -130,27 +130,9 @@ async function membersPanel(embedded){
    await call('rename',{id,alias:alias.value.trim()||(m.main?'主 Muse':'待登录账号')})
    await reloadModel();notice('备注名已保存');await refreshSection('members')
  });aliasSave.type='button'
- const loginRow=infoRow('Muse 登录','使用已保存的登录凭据，或改用其他登录信息')
- const loginBtn=btn(loginRow,'已保存密码登录',()=>savedLogin(id));loginBtn.type='button'
  node(root(),'h3','已保存的密码','groupTitle')
- node(root(),'small','Muse 登录凭据与内建浏览器保存的网站密码都在这里，按成员隔离，本机加密存储，无需主密码。')
+ node(root(),'small','内建浏览器保存的网站密码都在这里，按成员隔离，本机加密存储，无需主密码。登录网站时选择保存密码后会出现在这里。')
  const siteBox=node(root(),'div','','group')
- // 原「安全密码箱」分类并入此处:Muse 登录凭据作为已保存密码的第一行
- const vaultState=await call('vault').catch(()=>({available:false,saved:[]}))
- if(vaultState.available){
-   const saved=vaultState.saved.includes(id)
-   const hint=saved?await call('loginHint',{id}).catch(()=>''):''
-   const row=node(siteBox,'div','','vaultRow')
-   const b=node(row,'b','Muse 登录'+(hint?' · '+hint:saved?' · 已保存':' · 未保存'));b.title=b.textContent
-   const add=(t,fn)=>{const a=btn(row,t,fn);a.type='button'}
-   if(saved)add('登录',()=>savedLogin(id))
-   add(saved?'更新':'保存',()=>entry(id))
-   if(saved)add('删除',()=>{
-     popup('删除这条登录信息？',name(id)+' · 只删除已保存的凭据，保留登录状态。','删除',async()=>{
-       await call('forget',{id});await refreshSection('members')
-     },{label:'取消',fn:()=>refreshSection('members')})
-   })
- }else node(siteBox,'small','Windows 加密服务不可用，无法保存 Muse 登录凭据。','emptyRow')
  const sitesWrap=node(siteBox,'div')
  const paintSites=list=>{
    sitesWrap.replaceChildren()
@@ -193,10 +175,11 @@ async function addDirect(){
 }
 function addAccount(){
  if(list().length>=10)return notice('最多同时使用 10 个账号')
- popup('添加账号','可直接输入，也可前往官方页面登录。只有在这里输入的凭据才会触发保存提醒。','登录',()=>{
+ popup('添加账号','输入账号密码登录，或前往官方页面登录。登录时将像其他网站一样询问是否保存密码。','登录',async()=>{
    const c=read()
    if(!c.login||!c.password)return fail('请填写账号和密码')
-   promptSave(null,alias.value,c)
+   const id=await newEntry(alias.value)
+   await startLogin(id,c)
  })
  const alias=input('本地备注（选填）','','text',false);alias.maxLength=48
  const read=accountInputs()
@@ -204,52 +187,6 @@ function addAccount(){
    const id=await newEntry(alias.value)
    dialog.close();await show(id)
  })
-}
-function promptSave(id,alias,c){
- popup('保存这个密码？','muse.ai · 仅在这台电脑保存。选“仅本次登录”将不会保存。','保存并登录',async()=>{
-   const current=read()
-   const state=await call('vault')
-   if(!state.available)return fail('Windows 加密服务不可用，无法保存。')
-   if(id&&state.saved.includes(id)){
-     popup('更新已保存的密码？',name(id)+' · 保存后将替换原有凭据。','更新并登录',()=>commit(current))
-   }else await commit(current)
- })
- const read=accountInputs(c)
- const commit=async current=>{
-   if(!id)id=await newEntry(alias)
-   await call('store',{id,...current})
-   await startLogin(id,{saved:true})
- }
- action('仅本次登录',async()=>{
-   const current=read()
-   if(!current.login||!current.password)return fail('请填写账号和密码')
-   if(!id)id=await newEntry(alias)
-   await startLogin(id,current)
- })
-}
-function directLogin(id){
- popup('登录 Muse',name(id)+' · 将在这个账号的官方登录页继续。','登录',()=>promptSave(id,'',read()))
- const read=accountInputs()
-}
-async function entry(id,changed=false){
- const state=await call('vault')
- const login=await call('loginHint',{id})
- const saved=state.saved.includes(id)
- popup(changed?(saved?'更新已保存的密码？':'保存新密码？'):(saved?'更新登录信息':'保存登录信息'),
-   name(id)+(changed?' · 网页提示密码已更改。请确认账号，填入刚设置的新密码。':' · 只在本机保存。'),saved?'更新密码':'保存',async()=>{
-   await call('store',{id,...read()})
-   if(changed){dialog.close();notice('已保存密码已更新')}else await refreshSection('members')
- })
- const read=accountInputs({login})
- if(changed){
-   fields.querySelector(login?'input[type=password]':'input').focus()
- }
-}
-async function savedLogin(id){
- const s=await call('vault')
- if(!s.saved.includes(id))return directLogin(id)
- popup('使用已保存的密码登录？',name(id)+' · 仅在匹配的官方登录表单中使用。若已登录将保留当前会话。验证码和二次验证请本人完成。','登录',()=>startLogin(id,{saved:true}))
- action('改用其他登录信息',()=>directLogin(id))
 }
 function switchRow(key,label,desc,checked,save){
  const row=node(root(),'div','','permRow')
