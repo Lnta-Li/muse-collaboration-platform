@@ -94,31 +94,92 @@ function updateState(){
   decision:updateDecision,dot:updater.shouldShowDot(ui,updateDecision)}
 }
 function pushUpdateState(){notify('',{update:updateState()})}
-async function fetchReleases(){
+// 检查更新通道:V1.7.25 起主通道走非 API 路径(latest 重定向/atom),
+// 不受未认证 API 60次/小时/IP 限流;只有发现新版才取资产,API 失败
+// 回退 expanded_assets 页面。错误区分限流/网络,不裸抛 HTTP 码。
+function httpsGetText(url,opts){
  const https=require('node:https')
+ const o=opts||{}
  return new Promise((resolve,reject)=>{
-  const req=https.get(updater.RELEASES_URL,{headers:{'User-Agent':'muse-collaboration-platform',
-   Accept:'application/vnd.github+json'},timeout:20000},res=>{
+  const req=https.get(url,{headers:{'User-Agent':updater.userAgent(app.getVersion()),
+   ...(o.headers||{})},timeout:o.timeout||20000},res=>{
    let body='';res.setEncoding('utf8')
    res.on('data',c=>{body+=c;if(body.length>2e6)req.destroy(Error('response too large'))})
-   res.on('end',()=>{
-    if(res.statusCode===404)return resolve([])
-    if(res.statusCode!==200)return reject(Error('GitHub 返回 HTTP '+res.statusCode))
-    try{resolve(JSON.parse(body))}catch{reject(Error('GitHub 响应解析失败'))}})
+   res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body}))
   })
-  req.on('timeout',()=>req.destroy(Error('检查更新超时，请检查网络')))
+  req.on('timeout',()=>req.destroy(Object.assign(Error('timeout'),{code:'ETIMEDOUT'})))
   req.on('error',reject)
  })
+}
+// 最新稳定版 tag:latest 302 Location 为准;失败回退 atom 取最高版本
+async function fetchLatestTag(){
+ let firstErr=null
+ try{
+  const r=await httpsGetText(updater.LATEST_URL)
+  const tag=updater.parseLatestTag(r.headers.location)
+  if(tag)return tag
+  if(r.status===404)return null
+  firstErr=updater.classifyHttpError(r.status,r.headers,r.body)
+ }catch(e){firstErr=updater.classifyNetworkError(e)}
+ try{
+  const r=await httpsGetText(updater.ATOM_URL)
+  if(r.status===200){
+   const tags=updater.parseAtomTags(r.body).filter(t=>updater.parseVersion(t))
+   if(tags.length)return tags.sort((a,b)=>updater.compareVersion(b,a))[0]
+   return null
+  }
+  throw Object.assign(Error('atom http'),{classified:updater.classifyHttpError(r.status,r.headers,r.body)})
+ }catch(e){
+  const c=e.classified||updater.classifyNetworkError(e)
+  throw Object.assign(Error(c.message),{classified:c,firstErr})
+ }
+}
+// 新版资产:API 按 tag 取(精确大小+digest),限流/失败回退 expanded_assets
+async function fetchReleaseAsset(tag){
+ let apiErr=null
+ try{
+  const r=await httpsGetText(updater.apiReleaseByTagUrl(tag),
+   {headers:{Accept:'application/vnd.github+json'}})
+  if(r.status===200){
+   const asset=updater.pickReleaseAsset(JSON.parse(r.body))
+   if(asset)return asset
+  }else apiErr=updater.classifyHttpError(r.status,r.headers,r.body)
+ }catch(e){apiErr=updater.classifyNetworkError(e)}
+ try{
+  const r=await httpsGetText(updater.expandedAssetsUrl(tag))
+  if(r.status===200){
+   const asset=updater.pickReleaseAsset({assets:updater.parseExpandedAssets(r.body)})
+   if(asset)return asset
+  }
+ }catch{}
+ if(apiErr)throw Object.assign(Error(apiErr.message),{classified:apiErr})
+ return null
 }
 async function checkForUpdate(){
  if(updateChecking)return updateChecking
  updateChecking=(async()=>{
+  const current=app.getVersion()
   try{
-   const releases=await fetchReleases()
-   updateDecision=updater.decideUpdate(app.getVersion(),releases)
+   const tag=await fetchLatestTag()
+   if(!tag||updater.compareVersion(tag,current)<=0){
+    // 已是最新/无发行版:零 API 调用,限流不再影响日常检查
+    updateDecision=updater.decideFromTag(current,tag,null)
+   }else{
+    try{
+     const asset=await fetchReleaseAsset(tag)
+     updateDecision=updater.decideFromTag(current,tag,asset)
+    }catch(e){
+     const c=e.classified||updater.classifyNetworkError(e)
+     updateDecision={status:'no-asset',current:updater.versionLabel(current),
+      latest:updater.versionLabel(tag),
+      message:'发现新版本 '+updater.versionLabel(tag)+'，但资产信息获取失败（'
+       +c.message+'），稍后点「检查更新」重试'}
+    }
+   }
   }catch(e){
-   updateDecision={status:'error',current:updater.versionLabel(app.getVersion()),
-    message:'检查更新失败：'+String(e.message||e)}
+   const c=e.classified||updater.classifyNetworkError(e)
+   updateDecision={status:'error',current:updater.versionLabel(current),
+    message:'检查更新失败：'+c.message}
   }
   pushUpdateState()
   return updateState()
@@ -150,7 +211,7 @@ async function installUpdate(){
  const https=require('node:https'),crypto=require('node:crypto')
  await new Promise((resolve,reject)=>{
   const get=(u,depth)=>{
-   https.get(u,{headers:{'User-Agent':'muse-collaboration-platform'},timeout:120000},res=>{
+   https.get(u,{headers:{'User-Agent':updater.userAgent(app.getVersion())},timeout:120000},res=>{
     if([301,302,303,307,308].includes(res.statusCode)&&res.headers.location&&depth<5){
      res.resume();return get(res.headers.location,depth+1)}
     if(res.statusCode!==200){res.resume();return reject(Error('下载失败 HTTP '+res.statusCode))}
