@@ -4,14 +4,17 @@
 // 保证默认值只在首次创建时生效,用户手动选择不被覆盖。
 const THEMES=['light','dark','system']
 const CLOSE_ACTIONS=['tray','quit']
+// 悬浮小窗默认角落:左上/右上/左下/右下,默认左下角(Leo 2026-12-29)。
+const FLOAT_CORNERS=['top-left','top-right','bottom-left','bottom-right']
 // 默认值保持旧行为:外观跟随系统(旧版即如此)、关闭按钮直接退出(旧版即如此)、开机不自启。
-const GENERAL_DEFAULTS=Object.freeze({theme:'system',closeAction:'quit',autoLaunch:false})
+const GENERAL_DEFAULTS=Object.freeze({theme:'system',closeAction:'quit',autoLaunch:false,floatCorner:'bottom-left'})
 function normalizeGeneral(input){
   const s=input&&typeof input==='object'&&!Array.isArray(input)?input:{}
   return {
     theme:THEMES.includes(s.theme)?s.theme:GENERAL_DEFAULTS.theme,
     closeAction:CLOSE_ACTIONS.includes(s.closeAction)?s.closeAction:GENERAL_DEFAULTS.closeAction,
-    autoLaunch:typeof s.autoLaunch==='boolean'?s.autoLaunch:GENERAL_DEFAULTS.autoLaunch
+    autoLaunch:typeof s.autoLaunch==='boolean'?s.autoLaunch:GENERAL_DEFAULTS.autoLaunch,
+    floatCorner:FLOAT_CORNERS.includes(s.floatCorner)?s.floatCorner:GENERAL_DEFAULTS.floatCorner
   }
 }
 function setGeneral(current,key,value){
@@ -19,6 +22,7 @@ function setGeneral(current,key,value){
   if(key==='theme'&&THEMES.includes(value))next.theme=value
   else if(key==='closeAction'&&CLOSE_ACTIONS.includes(value))next.closeAction=value
   else if(key==='autoLaunch'&&typeof value==='boolean')next.autoLaunch=value
+  else if(key==='floatCorner'&&FLOAT_CORNERS.includes(value))next.floatCorner=value
   else throw Error('Invalid general setting')
   return next
 }
@@ -48,4 +52,4 @@ const MENU_CHROME=38+12+2
 function menuWindowHeight(items){
   return MENU_CHROME+(Array.isArray(items)?items:[]).reduce((n,i)=>n+(i&&i.type==='separator'?11:35),0)
 }
-module.exports={THEMES,CLOSE_ACTIONS,GENERAL_DEFAULTS,normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist,MENU_CHROME,menuWindowHeight}
+module.exports={THEMES,CLOSE_ACTIONS,FLOAT_CORNERS,GENERAL_DEFAULTS,normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist,MENU_CHROME,menuWindowHeight}

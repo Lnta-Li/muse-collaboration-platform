@@ -468,3 +468,18 @@ dialog :is(input,select,textarea):not([type=checkbox]){font-weight:400}
 .settingsNavItem .updateDot{position:static;margin-left:auto;flex:none;box-shadow:none}
 #settingsPage .updateBtn{flex:none;margin:0;padding:6px 14px;border:1px solid var(--border);border-radius:8px;background:var(--sheet);color:var(--accent);font-weight:550;cursor:pointer}
 #settingsPage .updateBtn:disabled{opacity:.55;cursor:default}
+
+/* V1.7.27 更新下载进度:进度条+速度文字+取消按钮 */
+#settingsPage .updateProgress{display:flex;align-items:center;gap:12px;margin-top:-6px;padding:0 0 12px;flex-wrap:wrap}
+#settingsPage .updateProgress[hidden]{display:none}
+#settingsPage .updateBar{flex:1 1 220px;height:8px;border-radius:99px;background:var(--border);overflow:hidden}
+#settingsPage .updateBarFill{height:100%;width:0;border-radius:99px;background:var(--accent);transition:width .25s ease}
+#settingsPage .updateBarFill.indeterminate{animation:updatePulse 1.2s ease-in-out infinite}
+@keyframes updatePulse{0%,100%{opacity:.45}50%{opacity:1}}
+#settingsPage .updateProgressText{flex:1 1 100%;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+#settingsPage .updateCancelBtn{color:var(--danger,#c0392b)}
+
+/* 关于页更新提示:紧贴版本号下一行,与同卡片其他行 small 间距一致 */
+#settingsPage .updateMsg{display:block;margin-top:6px;color:var(--muted);
+ font-size:12.5px;line-height:1.55;white-space:normal}
+#settingsPage .updateMsg[hidden]{display:none}

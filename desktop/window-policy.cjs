@@ -35,9 +35,13 @@ const FLOAT_BASE_WIDTH=1024
 const FLOAT_DEFAULT_WIDTH=520
 const FLOAT_MIN_WIDTH=400 // 顶部条(恢复窗口+静音+最小化)在 400 宽不重叠
 const FLOAT_MIN_HEIGHT=Math.round(FLOAT_MIN_WIDTH/FLOAT_ASPECT) // 225
-function normalizeFloatBounds(bounds={},workArea=null){
-  // 以记忆宽度为准归一化为 16:9(旧 520x380 -> 520x293);位置钳回工作区内,
-  // 无记忆位置默认右下角留 24px。高度超工作区时反推宽度。
+const FLOAT_CORNERS=['top-left','top-right','bottom-left','bottom-right']
+const FLOAT_MARGIN=24
+function normalizeFloatBounds(bounds={},workArea=null,corner='bottom-left'){
+  // 以记忆宽度为准归一化为 16:9(旧 520x380 -> 520x293);位置钳回工作区内
+  // (workArea 已避开任务栏)。无记忆位置时按默认角落定位(默认左下角,
+  // 留 24px);已有记忆位置(用户手动拖过)原样保留,角落设置只在新建
+  // 悬浮窗/无记忆时生效,绝不反复覆盖用户拖动。高度超工作区时反推宽度。
   let width=Math.round(Number(bounds.width)||FLOAT_DEFAULT_WIDTH)
   width=Math.max(FLOAT_MIN_WIDTH,width)
   if(workArea&&workArea.width>0)width=Math.min(width,Math.max(FLOAT_MIN_WIDTH,workArea.width))
@@ -49,8 +53,13 @@ function normalizeFloatBounds(bounds={},workArea=null){
   let x=Number.isFinite(bounds.x)?Math.round(bounds.x):null
   let y=Number.isFinite(bounds.y)?Math.round(bounds.y):null
   if(workArea){
-    if(x===null)x=workArea.x+workArea.width-width-24
-    if(y===null)y=workArea.y+workArea.height-height-24
+    const c=FLOAT_CORNERS.includes(corner)?corner:'bottom-left'
+    if(x===null)x=c.endsWith('left')
+      ?workArea.x+FLOAT_MARGIN
+      :workArea.x+workArea.width-width-FLOAT_MARGIN
+    if(y===null)y=c.startsWith('top')
+      ?workArea.y+FLOAT_MARGIN
+      :workArea.y+workArea.height-height-FLOAT_MARGIN
     x=Math.max(workArea.x,Math.min(x,workArea.x+Math.max(0,workArea.width-width)))
     y=Math.max(workArea.y,Math.min(y,workArea.y+Math.max(0,workArea.height-height)))
   }
@@ -139,5 +148,5 @@ function inheritMuteState(state={}){
 module.exports={APP_USER_MODEL_ID,decidePresent,decideModeChange,browserWindowOptions,floatWindowOptions,
   initialMuteState,userToggleMuteState,preserveMuteState,inheritMuteState,
   FLOAT_ASPECT,FLOAT_BASE_WIDTH,FLOAT_DEFAULT_WIDTH,FLOAT_MIN_WIDTH,FLOAT_MIN_HEIGHT,
-  normalizeFloatBounds,floatZoom,enterFloatZoomState,exitFloatZoomState,
+  FLOAT_CORNERS,FLOAT_MARGIN,normalizeFloatBounds,floatZoom,enterFloatZoomState,exitFloatZoomState,
   initialFrontZoom,zoomTarget,decideRelayout}

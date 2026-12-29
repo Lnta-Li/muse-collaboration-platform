@@ -411,7 +411,8 @@ function paintUpdateDots(){
 desk.status((id,data)=>{
  if(data.theme)applyThemeAttr(data.theme)
  if(data.appVersion){$('#appVersion').textContent='V'+String(data.appVersion).replace(/^V/,'');return}
- if(data.update){window.__updateState=data.update;paintUpdateDots();return}
+ if(data.update){window.__updateState=data.update;paintUpdateDots();
+  if(typeof window.__paintUpdate==='function')window.__paintUpdate(data.update);return}
  if(!model)return
  if(data.find&&id===selected&&!mode){findBox.hidden=false;query.focus();query.select();return}
  if(data.found&&id===selected){match.textContent=data.found.count?data.found.current+'/'+data.found.count:'无结果';return}

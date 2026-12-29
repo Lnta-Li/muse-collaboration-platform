@@ -333,6 +333,28 @@ async function relayPanel(embedded){
  },1200)
  const enabledRow=switchRow('relayEnabled','启用浏览器操控','拨动后点下方「保存并连接」生效；关闭后断开中继连接，配置保留。',!s.configured||s.enabled,async()=>{})
  statusBox.append(enabledRow.parentElement)
+ // 悬浮小窗默认位置:四角可选,默认左下角;只影响新建悬浮窗,
+ // 已手动拖动过的位置不被覆盖,改设置不移动正在悬浮的窗口。
+ const floatBox=group('悬浮小窗')
+ const floatState=await call('generalSettings').catch(()=>({floatCorner:'bottom-left'}))
+ const floatRow=node(floatBox,'div','','permRow')
+ const floatText=node(floatRow,'div','','permText')
+ node(floatText,'b','悬浮小窗默认位置')
+ node(floatText,'small','AI 操作时悬浮小窗首次出现的位置（当前显示器工作区内，避开任务栏）。手动拖动过后以拖动位置为准；改这里只影响之后新建的悬浮窗，不移动正在悬浮的窗口。')
+ const floatSel=node(floatRow,'select','','rowSelect generalSelect')
+ floatSel.setAttribute('aria-label','悬浮小窗默认位置')
+ for(const [v,t] of [['top-left','左上角'],['top-right','右上角'],
+   ['bottom-left','左下角'],['bottom-right','右下角']])
+   node(floatSel,'option',t).value=v
+ floatSel.value=floatState.floatCorner||'bottom-left'
+ floatSel.onchange=async()=>{
+   const prev=floatState.floatCorner||'bottom-left'
+   floatSel.disabled=true
+   try{await call('generalSetting',{key:'floatCorner',value:floatSel.value});
+     floatState.floatCorner=floatSel.value;notice('悬浮小窗默认位置已保存')}
+   catch{floatSel.value=prev;fail('设置失败，请重试。')}
+   finally{floatSel.disabled=false}
+ }
  // 文件白名单:全局一份,对所有成员生效(不再按成员分别设置)。
  node(root(),'h3','文件白名单','groupTitle')
  node(root(),'small','AI 自动化上传文件时，只允许读取下列文件夹内的文件，对所有成员生效。')
@@ -523,33 +545,87 @@ async function aboutPanel(){
  const vt=node(vr,'div','','permText');node(vt,'b','版本')
  const vdesc=node(vt,'small',ver||'未知')
  const updBtn=btn(vr,'检查更新',null);updBtn.type='button';updBtn.className='updateBtn'
- const updMsg=node(box,'p','','mutedText');updMsg.hidden=true
+ const updMsg=node(vt,'small','','updateMsg');updMsg.hidden=true
+ // V1.7.27:下载进度条+取消按钮。更新是主进程后台任务,本页只负责显示
+ // 推送来的 job 状态;不走 run() 全局 busy 锁,下载期间界面照常操作,
+ // 切走再回来靠 updateState 恢复进度显示。
+ const updProg=node(box,'div','','updateProgress');updProg.hidden=true
+ const updBar=node(updProg,'div','','updateBar')
+ const updFill=node(updBar,'div','','updateBarFill')
+ const updProgText=node(updProg,'small','','updateProgressText')
+ const cancelBtn=btn(updProg,'取消更新',null);cancelBtn.type='button'
+ cancelBtn.className='updateBtn updateCancelBtn';cancelBtn.hidden=true
+ const fmtBytes=n=>{const v=Number(n)||0
+  if(v<1024)return v+' B'
+  if(v<1048576)return (v/1024).toFixed(1)+' KB'
+  if(v<1073741824)return (v/1048576).toFixed(1)+' MB'
+  return (v/1073741824).toFixed(2)+' GB'}
  const paintUpdate=state=>{
-   const d=state&&state.decision
+   const d=state&&state.decision,job=state&&state.job
    window.__updateState=state
    if(typeof paintUpdateDots==='function')paintUpdateDots()
+   const active=job&&['downloading','verifying','extracting','staging','restarting'].includes(job.phase)
+   if(active){
+     updBtn.disabled=true;updBtn.dataset.mode='busy'
+     updBtn.textContent=job.phase==='downloading'&&job.percent!=null
+       ?'下载中 '+job.percent+'%'
+       :({downloading:'下载中…',verifying:'校验中…',extracting:'解压中…',
+         staging:'准备更新…',restarting:'即将重启…'}[job.phase]||'更新中…')
+     updProg.hidden=false
+     updFill.style.width=(job.phase==='downloading'
+       ?(job.percent==null?8:job.percent):100)+'%'
+     updFill.classList.toggle('indeterminate',
+       job.phase!=='downloading'||job.percent==null)
+     updProgText.textContent=job.phase==='downloading'
+       ?('正在下载 '+(job.latest||'')+'：'+fmtBytes(job.received)
+         +(job.total?' / '+fmtBytes(job.total):'')
+         +(job.percent!=null?'（'+job.percent+'%）':'')
+         +(job.speed?' · '+fmtBytes(job.speed)+'/s':'')
+         +'。可继续使用程序，切到其他页面也不影响。')
+       :(job.message||'')
+     cancelBtn.hidden=!job.cancellable
+     updMsg.hidden=true
+     return
+   }
+   updProg.hidden=true;cancelBtn.hidden=true;updBtn.disabled=false
    if(d&&d.status==='update-available'){
      updBtn.textContent='更新到 '+d.latest;updBtn.dataset.mode='install'
-     updMsg.hidden=false;updMsg.textContent=d.message+'，点击「更新」将下载发行版并覆盖更新后重启，用户数据保留不动。'
+     updMsg.hidden=false
+     updMsg.textContent=(job&&(job.phase==='error'||job.phase==='cancelled')&&job.message
+       ?job.message+' '
+       :d.message+'，点击「更新」将下载发行版并覆盖更新后重启，用户数据保留不动。')
    }else{
      updBtn.textContent='检查更新';updBtn.dataset.mode='check'
      if(d&&d.message){updMsg.hidden=false;updMsg.textContent=d.message}
    }
  }
- updBtn.onclick=()=>run(async()=>{
+ window.__paintUpdate=paintUpdate
+ // 不走 run():检查/下载都不占用全局 busy,成员标签与设置分类照常切换
+ updBtn.onclick=async()=>{
+   if(updBtn.disabled)return
    updBtn.disabled=true
    try{
      if(updBtn.dataset.mode==='install'){
-       updBtn.textContent='下载更新中…'
-       const r=await call('updateInstall')
-       updMsg.hidden=false;updMsg.textContent=(r&&r.message)||'更新未完成'
-       if(!r||!r.ok)paintUpdate(await call('updateState'))
+       updBtn.textContent='开始下载…'
+       paintUpdate(await call('updateInstall'))
      }else{
        updBtn.textContent='检查中…'
        paintUpdate(await call('updateCheck'))
      }
-   }finally{updBtn.disabled=false}
- })
+   }catch{
+     updMsg.hidden=false;updMsg.textContent='操作未完成，请稍后重试。'
+     try{paintUpdate(await call('updateState'))}catch{}
+   }finally{
+     const job=window.__updateState&&window.__updateState.job
+     if(!(job&&['downloading','verifying','extracting','staging','restarting'].includes(job.phase)))
+       updBtn.disabled=false
+   }
+ }
+ cancelBtn.onclick=async()=>{
+   cancelBtn.disabled=true;cancelBtn.textContent='取消中…'
+   try{paintUpdate(await call('updateCancel'))}catch{}
+   finally{cancelBtn.disabled=false;cancelBtn.textContent='取消更新'}
+ }
  try{paintUpdate(await call('updateState'))}catch{}
  // 点开关于页即视为已看过更新提示,蓝点移除(同一版本只提示一次)
  call('updateSeen').then(s=>{window.__updateState=s;

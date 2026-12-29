@@ -68,7 +68,8 @@ function generalState(){
  let autoLaunch=ui.settings.autoLaunch
  // 非测试时以 Windows 登录项实际状态为准(用户在系统设置里改过也如实显示,不覆盖其选择)。
  if(!test){try{autoLaunch=!!app.getLoginItemSettings(loginItemOptions()).openAtLogin}catch{}}
- return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,autoLaunch}
+ return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,autoLaunch,
+  floatCorner:ui.settings.floatCorner}
 }
 function applyTheme(){
  // themeSource 驱动全部窗口的 prefers-color-scheme 与 light-dark():
@@ -89,9 +90,22 @@ function applyAutoLaunch(value){
 function quitApp(){quitting=true;presentMain();app.quit()}
 // ===== 检查更新:GitHub Releases 核对,蓝点只提示一次,下载覆盖更新 =====
 let updateDecision=null,updateChecking=null
+// V1.7.27:更新安装是主进程后台任务,不再让渲染层 await 整个下载过程
+// (旧版全局 busy 锁死界面、无进度无取消)。job 状态随 updateState 推送,
+// 离开/回到关于页都能恢复显示;下载/校验/解压全异步,界面始终可操作。
+let updateJob={phase:'idle',latest:null,received:0,total:0,percent:null,
+ speed:0,message:'',cancellable:false}
+let updateAbort=null,updateChild=null,updateJobPushAt=0
+function setUpdateJob(patch,force){
+ updateJob={...updateJob,...patch,
+  cancellable:updater.isUpdateCancellable(patch.phase||updateJob.phase)}
+ const now=Date.now()
+ if(force||now-updateJobPushAt>=200){updateJobPushAt=now;pushUpdateState()}
+}
 function updateState(){
  return {current:updater.versionLabel(app.getVersion()),
-  decision:updateDecision,dot:updater.shouldShowDot(ui,updateDecision)}
+  decision:updateDecision,dot:updater.shouldShowDot(ui,updateDecision),
+  job:{...updateJob}}
 }
 function pushUpdateState(){notify('',{update:updateState()})}
 // 检查更新通道:V1.7.25 起主通道走非 API 路径(latest 重定向/atom),
@@ -194,86 +208,138 @@ function markUpdateSeen(){
  pushUpdateState()
  return updateState()
 }
-async function installUpdate(){
- const d=updateDecision
- if(!d||d.status!=='update-available'||!d.asset)
-  return {ok:false,message:'没有可安装的更新，请先检查更新'}
- if(!app.isPackaged)
-  return {ok:false,message:'当前是源码/开发模式运行，不能覆盖更新；请用发行版程序更新'}
+function cancelUpdate(){
+ if(!updater.isUpdateCancellable(updateJob.phase))
+  return {ok:false,message:updater.isUpdateActive(updateJob.phase)
+   ?'更新已进入覆盖阶段，不能取消':'当前没有正在进行的更新下载',...updateState()}
+ if(updateAbort)updateAbort.abort()
+ if(updateChild){try{updateChild.kill()}catch{}}
+ return {ok:true,message:'正在取消更新…',...updateState()}
+}
+async function runUpdateJob(d){
  const installDir=path.dirname(process.execPath)
  const exeName=path.basename(process.execPath)
  const workDir=path.join(home,'update')
- fs.mkdirSync(workDir,{recursive:true})
  const zipPath=path.join(workDir,'release.zip')
  const extractDir=path.join(workDir,'extracted')
  const logFile=path.join(workDir,'update.log')
- // 下载(跟随重定向到 release 资产 CDN)
- const https=require('node:https'),crypto=require('node:crypto')
- await new Promise((resolve,reject)=>{
-  const get=(u,depth)=>{
-   https.get(u,{headers:{'User-Agent':updater.userAgent(app.getVersion())},timeout:120000},res=>{
-    if([301,302,303,307,308].includes(res.statusCode)&&res.headers.location&&depth<5){
-     res.resume();return get(res.headers.location,depth+1)}
-    if(res.statusCode!==200){res.resume();return reject(Error('下载失败 HTTP '+res.statusCode))}
-    const out=fs.createWriteStream(zipPath)
-    res.pipe(out);out.on('finish',()=>out.close(resolve));out.on('error',reject)
-   }).on('error',reject).on('timeout',function(){this.destroy(Error('下载超时'))})
-  }
-  get(d.asset.url,0)
- })
- // 校验:大小 + GitHub digest(SHA256,有则必验)
- const stat=fs.statSync(zipPath)
- if(d.asset.size&&stat.size!==d.asset.size)
-  return {ok:false,message:'下载文件大小不符（'+stat.size+' / '+d.asset.size+'），已中止更新，程序未改动'}
- if(d.asset.digest){
-  const hash=crypto.createHash('sha256').update(fs.readFileSync(zipPath)).digest('hex')
-  if(hash.toLowerCase()!==String(d.asset.digest).toLowerCase())
-   return {ok:false,message:'下载文件 SHA256 校验不通过，已中止更新，程序未改动'}
- }
- // 解压并校验包结构:找到含 exe + resources/app/package.json 的根目录
- const {execFileSync,spawn}=require('node:child_process')
- fs.rmSync(extractDir,{recursive:true,force:true});fs.mkdirSync(extractDir,{recursive:true})
- // Expand-Archive 对 zip 内中文文件名会报错,改 .NET ZipFile UTF-8 解压
- const extractPs=[
-  "$ErrorActionPreference='Stop'",
-  'Add-Type -AssemblyName System.IO.Compression',
-  'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-  "$arc=[System.IO.Compression.ZipFile]::Open('"+zipPath.replace(/'/g,"''")+"',[System.IO.Compression.ZipArchiveMode]::Read,[System.Text.Encoding]::UTF8)",
-  'foreach($e in $arc.Entries){if($e.Name){',
-  " $dest=Join-Path '"+extractDir.replace(/'/g,"''")+"' ($e.FullName -replace '/','\\')",
-  ' New-Item -ItemType Directory -Force -Path (Split-Path $dest)|Out-Null',
-  ' [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,$dest,$true)}}',
-  '$arc.Dispose()'].join('\n')
- execFileSync('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',
-  Buffer.from(extractPs,'utf16le').toString('base64')],
-  {timeout:180000,windowsHide:true})
- const findRoot=dir=>{
-  if(fs.existsSync(path.join(dir,exeName))
-    &&fs.existsSync(path.join(dir,'resources','app','package.json')))return dir
-  for(const e of fs.readdirSync(dir,{withFileTypes:true}))
-   if(e.isDirectory()){const r=findRoot(path.join(dir,e.name));if(r)return r}
-  return null
- }
- const newRoot=findRoot(extractDir)
- if(!newRoot)return {ok:false,message:'发行包结构不符（未找到程序文件），已中止更新，程序未改动'}
+ const fsp=fs.promises
+ updateAbort=new AbortController()
+ const signal=updateAbort.signal
+ const cancelled=()=>signal.aborted
  try{
-  const pkg=JSON.parse(fs.readFileSync(path.join(newRoot,'resources','app','package.json'),'utf8'))
-  if(updater.compareVersion(pkg.version,d.latest)!==0)
-   return {ok:false,message:'发行包版本 '+pkg.version+' 与目标 '+d.latest+' 不符，已中止更新，程序未改动'}
- }catch(e){return {ok:false,message:'发行包校验失败：'+String(e.message||e)+'，已中止更新，程序未改动'}}
- // 生成覆盖脚本:等本进程退出后备份->换入->失败回退->启动新版
- const stagedDir=path.join(path.dirname(installDir),'.update-staged-'+Date.now())
- try{fs.renameSync(newRoot,stagedDir)}catch{fs.cpSync(newRoot,stagedDir,{recursive:true})}
- const backupDir=path.join(path.dirname(installDir),'.update-backup-'+Date.now())
- const script=updater.buildUpdateScript({pid:process.pid,installDir,newDir:stagedDir,
-  backupDir,exeName,logFile})
- const scriptPath=path.join(workDir,'apply-update.ps1')
- fs.writeFileSync(scriptPath,script,'utf8')
- const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',scriptPath],
-  {detached:true,stdio:'ignore',windowsHide:true})
- child.unref()
- setTimeout(()=>{quitting=true;captureUi();saveUi(true);app.quit()},600)
- return {ok:true,message:'更新已下载校验完成，程序将重启并覆盖到 '+d.latest}
+  await fsp.mkdir(workDir,{recursive:true})
+  await fsp.rm(zipPath,{force:true}).catch(()=>{})
+  // 下载:流式异步 + 进度推送 + 可取消
+  setUpdateJob({phase:'downloading',latest:d.latest,received:0,
+   total:d.asset.size||0,percent:d.asset.size?0:null,speed:0,
+   message:'正在下载 '+d.latest+' 发行版…'},true)
+  await updater.downloadToFile(d.asset.url,zipPath,{
+   headers:{'User-Agent':updater.userAgent(app.getVersion())},
+   total:d.asset.size||0,signal,
+   onProgress:pr=>setUpdateJob({phase:'downloading',received:pr.received,
+    total:pr.total,percent:pr.percent,speed:pr.speed})})
+  // 校验:大小 + GitHub digest(SHA256,有则必验),流式哈希不阻塞
+  setUpdateJob({phase:'verifying',percent:100,speed:0,
+   message:'下载完成，正在校验文件完整性…'},true)
+  const stat=await fsp.stat(zipPath)
+  if(d.asset.size&&stat.size!==d.asset.size)
+   throw Object.assign(Error('下载文件大小不符（'+stat.size+' / '+d.asset.size+'），已中止更新，程序未改动'),{human:true})
+  if(d.asset.digest){
+   const hash=await updater.hashFile(zipPath,signal)
+   if(hash.toLowerCase()!==String(d.asset.digest).toLowerCase())
+    throw Object.assign(Error('下载文件 SHA256 校验不通过，已中止更新，程序未改动'),{human:true})
+  }
+  if(cancelled())throw Object.assign(Error('已取消'),{code:'UPDATE_CANCELLED'})
+  // 解压:子进程异步执行(旧版 同步子进程阻塞主进程,界面假死)
+  setUpdateJob({phase:'extracting',message:'校验通过，正在解压发行包…'},true)
+  const {execFile,spawn}=require('node:child_process')
+  await fsp.rm(extractDir,{recursive:true,force:true})
+  await fsp.mkdir(extractDir,{recursive:true})
+  // Expand-Archive 对 zip 内中文文件名会报错,改 .NET ZipFile UTF-8 解压
+  const extractPs=[
+   "$ErrorActionPreference='Stop'",
+   'Add-Type -AssemblyName System.IO.Compression',
+   'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+   "$arc=[System.IO.Compression.ZipFile]::Open('"+zipPath.replace(/'/g,"''")+"',[System.IO.Compression.ZipArchiveMode]::Read,[System.Text.Encoding]::UTF8)",
+   'foreach($e in $arc.Entries){if($e.Name){',
+   " $dest=Join-Path '"+extractDir.replace(/'/g,"''")+"' ($e.FullName -replace '/','\\')",
+   ' New-Item -ItemType Directory -Force -Path (Split-Path $dest)|Out-Null',
+   ' [System.IO.Compression.ZipFileExtensions]::ExtractToFile($e,$dest,$true)}}',
+   '$arc.Dispose()'].join('\n')
+  await new Promise((resolve,reject)=>{
+   updateChild=execFile('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass',
+    '-EncodedCommand',Buffer.from(extractPs,'utf16le').toString('base64')],
+    {timeout:180000,windowsHide:true},err=>{
+     updateChild=null
+     if(cancelled())return reject(Object.assign(Error('已取消'),{code:'UPDATE_CANCELLED'}))
+     if(err)return reject(Object.assign(Error('发行包解压失败，已中止更新，程序未改动'),{human:true}))
+     resolve()})
+  })
+  if(cancelled())throw Object.assign(Error('已取消'),{code:'UPDATE_CANCELLED'})
+  const findRoot=async dir=>{
+   try{
+    await fsp.access(path.join(dir,exeName))
+    await fsp.access(path.join(dir,'resources','app','package.json'))
+    return dir
+   }catch{}
+   for(const e of await fsp.readdir(dir,{withFileTypes:true}))
+    if(e.isDirectory()){const r=await findRoot(path.join(dir,e.name));if(r)return r}
+   return null
+  }
+  const newRoot=await findRoot(extractDir)
+  if(!newRoot)throw Object.assign(Error('发行包结构不符（未找到程序文件），已中止更新，程序未改动'),{human:true})
+  try{
+   const pkg=JSON.parse(await fsp.readFile(path.join(newRoot,'resources','app','package.json'),'utf8'))
+   if(updater.compareVersion(pkg.version,d.latest)!==0)
+    throw Object.assign(Error('发行包版本 '+pkg.version+' 与目标 '+d.latest+' 不符，已中止更新，程序未改动'),{human:true})
+  }catch(e){
+   if(e.human)throw e
+   throw Object.assign(Error('发行包校验失败：'+String(e.message||e)+'，已中止更新，程序未改动'),{human:true})
+  }
+  // 覆盖准备:异步搬移 staged 目录,生成回退脚本后重启换入
+  setUpdateJob({phase:'staging',message:'正在准备覆盖更新，程序马上重启…'},true)
+  const stagedDir=path.join(path.dirname(installDir),'.update-staged-'+Date.now())
+  try{await fsp.rename(newRoot,stagedDir)}
+  catch{await fsp.cp(newRoot,stagedDir,{recursive:true})}
+  const backupDir=path.join(path.dirname(installDir),'.update-backup-'+Date.now())
+  const script=updater.buildUpdateScript({pid:process.pid,installDir,newDir:stagedDir,
+   backupDir,exeName,logFile})
+  const scriptPath=path.join(workDir,'apply-update.ps1')
+  await fsp.writeFile(scriptPath,script,'utf8')
+  const child=spawn('powershell.exe',['-NoProfile','-ExecutionPolicy','Bypass','-File',scriptPath],
+   {detached:true,stdio:'ignore',windowsHide:true})
+  child.unref()
+  setUpdateJob({phase:'restarting',
+   message:'更新已下载校验完成，程序将重启并覆盖到 '+d.latest},true)
+  setTimeout(()=>{quitting=true;captureUi();saveUi(true);app.quit()},600)
+ }catch(e){
+  // 取消/失败都清半成品,程序未改动,可重试
+  await fsp.rm(zipPath,{force:true}).catch(()=>{})
+  await fsp.rm(extractDir,{recursive:true,force:true}).catch(()=>{})
+  if(cancelled()||e.code==='UPDATE_CANCELLED'||e.name==='AbortError'){
+   setUpdateJob({phase:'cancelled',speed:0,
+    message:'已取消更新，下载的半成品已清理，程序未改动'},true)
+  }else{
+   const c=e.classified||(!e.human&&updater.classifyNetworkError(e))
+   setUpdateJob({phase:'error',speed:0,
+    message:e.human?e.message:('更新失败：'+(c?c.message:String(e.message||e))+'，程序未改动，可重试')},true)
+  }
+ }finally{
+  updateAbort=null;updateChild=null
+ }
+}
+function installUpdate(){
+ const d=updateDecision
+ if(updater.isUpdateActive(updateJob.phase))
+  return {ok:true,started:true,message:'更新正在进行中',...updateState()}
+ if(!d||d.status!=='update-available'||!d.asset)
+  return {ok:false,message:'没有可安装的更新，请先检查更新',...updateState()}
+ if(!app.isPackaged)
+  return {ok:false,message:'当前是源码/开发模式运行，不能覆盖更新；请用发行版程序更新',...updateState()}
+ // 后台启动,立即返回:渲染层不等待、不锁界面,进度经推送到达
+ runUpdateJob(d).catch(e=>logCrash('updateJob',e))
+ return {ok:true,started:true,message:'开始下载 '+d.latest+'，可继续使用程序',...updateState()}
 }
 function ensureTray(){
  if(tray&&!tray.isDestroyed())return tray
@@ -667,9 +733,8 @@ async function handle(d){
  if(d.op==='updateState')return updateState()
  if(d.op==='updateCheck'){const s=await checkForUpdate();markUpdateSeen();return updateState()}
  if(d.op==='updateSeen')return markUpdateSeen()
- if(d.op==='updateInstall'){
-  try{return await installUpdate()}catch(e){
-   return {ok:false,message:'更新失败：'+String(e.message||e)+'，程序未改动'}}}
+ if(d.op==='updateInstall')return installUpdate()
+ if(d.op==='updateCancel')return cancelUpdate()
  if(d.op==='accounts')return model()
  if(d.op==='generalSettings')return generalState()
  if(d.op==='generalSetting'){
@@ -1469,7 +1534,7 @@ function setWindowMode(entry,mode,opts={}){
    if(!wasMinimized)entry.savedBounds=bw.getNormalBounds()
    const area=screen.getDisplayMatching(entry.floatBounds&&Number.isFinite(entry.floatBounds.x)?entry.floatBounds:bw.getBounds()).workArea
    // 窗口外框固定 16:9:旧记忆(520x380 等)保留宽度、高度按 16:9 重算迁移
-   const fb=winPolicy.normalizeFloatBounds(entry.floatBounds||{width:winPolicy.FLOAT_DEFAULT_WIDTH},area)
+   const fb=winPolicy.normalizeFloatBounds(entry.floatBounds||{width:winPolicy.FLOAT_DEFAULT_WIDTH},area,ui.settings.floatCorner)
    entry.floatBounds=fb
    const fw2=new BrowserWindow({x:fb.x,y:fb.y,width:fb.width,height:fb.height,...winPolicy.floatWindowOptions(),
      minWidth:winPolicy.FLOAT_MIN_WIDTH,minHeight:winPolicy.FLOAT_MIN_HEIGHT,

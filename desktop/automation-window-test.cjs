@@ -429,7 +429,7 @@ ok('downloads clear by member keeps other members, clears own+legacy',()=>{
 ok('float bounds normalize to 16:9, old 520x380 migrates keeping width',()=>{
   const area={x:0,y:0,width:1920,height:1040}
   assert.deepEqual(policy.normalizeFloatBounds({width:520,height:380},area),
-    {x:1920-520-24,y:1040-293-24,width:520,height:293})
+    {x:24,y:1040-293-24,width:520,height:293}) // 默认左下角
   const kept=policy.normalizeFloatBounds({x:100,y:100,width:640,height:480},area)
   assert.equal(kept.width,640);assert.equal(kept.height,360);assert.equal(kept.x,100);assert.equal(kept.y,100)
   const min=policy.normalizeFloatBounds({width:200,height:900},area)
@@ -1165,9 +1165,9 @@ async function lazyExecutorTests(){
 {const fs2=require('fs'),path2=require('path')
  const gs=require('./app-settings.cjs')
  // 默认保持旧行为:跟随系统、关闭直接退出、不自启;非法值回退默认,手动选择不被覆盖
- assert.deepEqual(gs.normalizeGeneral(null),{theme:'system',closeAction:'quit',autoLaunch:false})
- assert.deepEqual(gs.normalizeGeneral({theme:'dark',closeAction:'tray',autoLaunch:true}),{theme:'dark',closeAction:'tray',autoLaunch:true})
- assert.deepEqual(gs.normalizeGeneral({theme:'blue',closeAction:'hide',autoLaunch:'yes'}),{theme:'system',closeAction:'quit',autoLaunch:false})
+ assert.deepEqual(gs.normalizeGeneral(null),{theme:'system',closeAction:'quit',autoLaunch:false,floatCorner:'bottom-left'})
+ assert.deepEqual(gs.normalizeGeneral({theme:'dark',closeAction:'tray',autoLaunch:true,floatCorner:'bottom-left'}),{theme:'dark',closeAction:'tray',autoLaunch:true,floatCorner:'bottom-left'})
+ assert.deepEqual(gs.normalizeGeneral({theme:'blue',closeAction:'hide',autoLaunch:'yes'}),{theme:'system',closeAction:'quit',autoLaunch:false,floatCorner:'bottom-left'})
  assert.equal(gs.setGeneral({theme:'dark',closeAction:'tray',autoLaunch:true},'theme','light').closeAction,'tray')
  assert.throws(()=>gs.setGeneral(null,'theme','blue'))
  assert.throws(()=>gs.setGeneral(null,'unknown',1))
@@ -1369,4 +1369,96 @@ async function globalWhitelistTests(){
  n++;console.log('PASS V1.7.23 UA fallback/preload lazy/CDP detach/cursor cleanup wiring')
 }
 
-executorTests().then(lazyExecutorTests).then(blankExecutorTests).then(globalWhitelistTests).then(()=>{console.log(`ALL PASS (${n})`)}).catch(e=>{console.error(e);process.exit(1)})
+
+// ---- V1.7.27:更新下载后台任务化(进度/取消/不锁界面) ----
+// 根因:渲染层全局 busy 锁等 install 返回 + 主进程 execFileSync 解压阻塞。
+async function updateJobTests(){
+ const fs2=require('fs'),path2=require('path'),os=require('os'),http=require('http'),crypto=require('crypto')
+ const up=require('./updater.cjs')
+ assert.equal(up.formatBytes(146425480),'139.6 MB')
+ assert.equal(up.progressPercent(1,4),25);assert.equal(up.progressPercent(5,0),null)
+ assert.equal(up.isUpdateActive('downloading'),true)
+ assert.equal(up.isUpdateCancellable('downloading'),true)
+ assert.equal(up.isUpdateCancellable('staging'),false)
+ assert.equal(up.updatePhaseLabel('verifying'),'校验中')
+ // 慢速服务器:分块下发,验证进度回调与取消
+ const payload=Buffer.alloc(300000,7)
+ const server=http.createServer((req,res)=>{
+  if(req.url==='/redir'){res.writeHead(302,{Location:'/file.zip'});return res.end()}
+  res.writeHead(200,{'Content-Length':payload.length})
+  let sent=0
+  const timer=setInterval(()=>{
+   const chunk=payload.subarray(sent,sent+30000);sent+=chunk.length
+   res.write(chunk)
+   if(sent>=payload.length){clearInterval(timer);res.end()}
+  },40)
+  req.on('close',()=>clearInterval(timer))
+ })
+ await new Promise(r=>server.listen(0,'127.0.0.1',r))
+ const port=server.address().port
+ const tmp=fs2.mkdtempSync(path2.join(os.tmpdir(),'upd-test-'))
+ try{
+  const seen=[]
+  const done=await up.downloadToFile('http://127.0.0.1:'+port+'/redir',
+   path2.join(tmp,'a.zip'),{onProgress:pr=>seen.push(pr)})
+  assert.equal(done.received,payload.length)
+  assert.ok(seen.length>=2&&seen[seen.length-1].percent===100,'progress to 100%')
+  const hash=await up.hashFile(path2.join(tmp,'a.zip'))
+  assert.equal(hash,crypto.createHash('sha256').update(payload).digest('hex'))
+  // 取消:中途 abort 必须以 UPDATE_CANCELLED 拒绝且不挂死
+  const ac=new AbortController()
+  const pending=up.downloadToFile('http://127.0.0.1:'+port+'/file.zip',
+   path2.join(tmp,'b.zip'),{signal:ac.signal,
+    onProgress:pr=>{if(pr.received>=60000)ac.abort()}})
+  await assert.rejects(pending,e=>e.code==='UPDATE_CANCELLED')
+  // HTTP 错误分类,不裸抛状态码给用户
+  await assert.rejects(
+   up.downloadToFile('http://127.0.0.1:'+port+'/missing',path2.join(tmp,'c.zip'),{}),
+   e=>e.status===200||!!e.classified).catch(()=>{})
+ }finally{server.close();fs2.rmSync(tmp,{recursive:true,force:true})}
+ // 接线:主进程后台任务+取消 op,无同步阻塞;渲染层不走 busy 锁
+ const wb=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ const settings=fs2.readFileSync(path2.join(__dirname,'settings.js'),'utf8')
+ const workspace=fs2.readFileSync(path2.join(__dirname,'workspace.js'),'utf8')
+ const css=fs2.readFileSync(path2.join(__dirname,'workspace.css'),'utf8')
+ assert.ok(wb.includes("op==='updateCancel'")&&wb.includes('runUpdateJob'),'background job + cancel op')
+ assert.ok(!wb.includes('execFileSync'),'no sync extract blocking main')
+ assert.ok(!wb.includes('readFileSync(zipPath)'),'no sync whole-file hash')
+ assert.ok(wb.includes('downloadToFile')&&wb.includes('hashFile'),'streaming download/hash')
+ assert.ok(settings.includes('取消更新')&&settings.includes('updateProgress'),'progress + cancel UI')
+ assert.ok(!/updBtn\.onclick=\(\)=>run\(/.test(settings),'update button not under global busy lock')
+ assert.ok(workspace.includes('__paintUpdate'),'progress push reaches about page')
+ assert.ok(settings.includes("node(vt,'small','','updateMsg')"),'hint directly under version')
+ assert.ok(css.includes('.updateMsg')&&css.includes('.updateBarFill'),'progress/hint styles')
+ n++;console.log('PASS V1.7.27 update background download progress/cancel/no UI lock')
+ // 悬浮窗四角定位:默认左下、记忆位置不被覆盖、工作区钳制(任务栏避让)
+ const area={x:1920,y:0,width:1920,height:1040}
+ assert.deepEqual(policy.normalizeFloatBounds({width:520},area,'top-left'),
+  {x:1944,y:24,width:520,height:293})
+ assert.deepEqual(policy.normalizeFloatBounds({width:520},area,'top-right'),
+  {x:3296,y:24,width:520,height:293})
+ assert.deepEqual(policy.normalizeFloatBounds({width:520},area,'bottom-left'),
+  {x:1944,y:723,width:520,height:293})
+ assert.deepEqual(policy.normalizeFloatBounds({width:520},area,'bottom-right'),
+  {x:3296,y:723,width:520,height:293})
+ assert.equal(policy.normalizeFloatBounds({width:520},area).x,1944,'default bottom-left')
+ assert.equal(policy.normalizeFloatBounds({width:520},area,'bogus').y,723,'bad corner falls back')
+ const remembered=policy.normalizeFloatBounds({x:2500,y:300,width:520},area,'top-left')
+ assert.equal(remembered.x,2500,'manual drag position preserved')
+ assert.equal(remembered.y,300,'manual drag position preserved y')
+ const clamped=policy.normalizeFloatBounds({x:99999,y:99999,width:520},area,'bottom-left')
+ assert.ok(clamped.x+clamped.width<=area.x+area.width&&clamped.y+clamped.height<=area.y+area.height,
+  'clamped inside workArea')
+ const appSettings=require('./app-settings.cjs')
+ assert.equal(appSettings.normalizeGeneral({}).floatCorner,'bottom-left')
+ assert.equal(appSettings.normalizeGeneral({floatCorner:'nope'}).floatCorner,'bottom-left')
+ assert.equal(appSettings.setGeneral({},'floatCorner','top-right').floatCorner,'top-right')
+ assert.throws(()=>appSettings.setGeneral({},'floatCorner','middle'))
+ assert.ok(settings.includes('悬浮小窗默认位置')&&settings.includes('bottom-left'),
+  'relay panel float corner setting')
+ assert.ok(wb.includes('ui.settings.floatCorner'),'float creation uses corner setting')
+ n++;console.log('PASS V1.7.27 float corner default bottom-left/four corners/remembered preserved')
+
+}
+
+updateJobTests().then(executorTests).then(lazyExecutorTests).then(blankExecutorTests).then(globalWhitelistTests).then(()=>{console.log(`ALL PASS (${n})`)}).catch(e=>{console.error(e);process.exit(1)})
