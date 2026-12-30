@@ -1165,9 +1165,9 @@ async function lazyExecutorTests(){
 {const fs2=require('fs'),path2=require('path')
  const gs=require('./app-settings.cjs')
  // 默认保持旧行为:跟随系统、关闭直接退出、不自启;非法值回退默认,手动选择不被覆盖
- assert.deepEqual(gs.normalizeGeneral(null),{theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,floatCorner:'bottom-left'})
- assert.deepEqual(gs.normalizeGeneral({theme:'dark',closeAction:'tray',autoLaunch:true,silentStart:true,floatCorner:'bottom-left'}),{theme:'dark',closeAction:'tray',autoLaunch:true,silentStart:true,floatCorner:'bottom-left'})
- assert.deepEqual(gs.normalizeGeneral({theme:'blue',closeAction:'hide',autoLaunch:'yes',silentStart:'yes'}),{theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,floatCorner:'bottom-left'})
+ assert.deepEqual(gs.normalizeGeneral(null),{theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,floatCorner:'bottom-left',appIcon:'black'})
+ assert.deepEqual(gs.normalizeGeneral({theme:'dark',closeAction:'tray',autoLaunch:true,silentStart:true,floatCorner:'bottom-left',appIcon:'black'}),{theme:'dark',closeAction:'tray',autoLaunch:true,silentStart:true,floatCorner:'bottom-left',appIcon:'black'})
+ assert.deepEqual(gs.normalizeGeneral({theme:'blue',closeAction:'hide',autoLaunch:'yes',silentStart:'yes'}),{theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,floatCorner:'bottom-left',appIcon:'black'})
  assert.equal(gs.setGeneral({theme:'dark',closeAction:'tray',autoLaunch:true},'theme','light').closeAction,'tray')
  assert.equal(gs.normalizeGeneral({theme:'dark',closeAction:'tray',autoLaunch:true}).silentStart,false,'old settings: silent defaults off')
  assert.equal(gs.setGeneral(null,'silentStart',true).silentStart,true)
@@ -1175,6 +1175,52 @@ async function lazyExecutorTests(){
  assert.throws(()=>gs.setGeneral(null,'theme','blue'))
  assert.throws(()=>gs.setGeneral(null,'unknown',1))
  n++;console.log('PASS general settings defaults preserve old behavior + validation')
+ // 图标选择:默认黑色(旧行为),非法值回退,三选项可保存
+ assert.equal(gs.normalizeGeneral({appIcon:'neon'}).appIcon,'black')
+ assert.equal(gs.setGeneral(null,'appIcon','white').appIcon,'white')
+ assert.equal(gs.setGeneral(null,'appIcon','custom').appIcon,'custom')
+ assert.throws(()=>gs.setGeneral(null,'appIcon','neon'))
+ n++;console.log('PASS app icon setting default+validation')
+{const ai=require('./app-icon.cjs')
+ // .ico 组装:目录头+条目偏移/尺寸正确,256 用 0 表示
+ const png=n=>Buffer.alloc(n,0x89)
+ const ico=ai.buildIco([{size:256,png:png(100)},{size:16,png:png(20)},{size:48,png:png(50)}])
+ assert.equal(ico.readUInt16LE(0),0);assert.equal(ico.readUInt16LE(2),1)
+ assert.equal(ico.readUInt16LE(4),3)
+ assert.equal(ico.readUInt8(6),16);assert.equal(ico.readUInt32LE(6+8),20)
+ assert.equal(ico.readUInt32LE(6+12),6+48)
+ assert.equal(ico.readUInt8(6+32),0,'256 stored as 0')
+ assert.equal(ico.length,6+48+170)
+ assert.throws(()=>ai.buildIco([]))
+ // 居中裁切
+ assert.deepEqual(ai.centerCropRect(800,400),{x:200,y:0,width:400,height:400})
+ assert.deepEqual(ai.centerCropRect(300,900),{x:0,y:300,width:300,height:300})
+ // 圆角遮罩:四角透明、中心与边中点不透明
+ const bmp=Buffer.alloc(100*100*4,255)
+ ai.roundedAlpha(bmp,100,100)
+ assert.equal(bmp[3],0,'corner transparent')
+ assert.equal(bmp[(50*100+50)*4+3],255,'center opaque')
+ assert.equal(bmp[(0*100+50)*4+3],255,'edge midpoint opaque')
+ // 快捷方式归属:目标 exe/程序名认,无关不认
+ assert.equal(ai.isAppShortcut('Electron.lnk','E:\\x\\多AI协作平台.exe','C:\\e.exe'),true)
+ assert.equal(ai.isAppShortcut('多AI协作平台-测试程序dev.lnk','C:\\x\\start-dev.cmd','C:\\e.exe'),true)
+ assert.equal(ai.isAppShortcut('WorkBuddy.lnk','D:\\WorkBuddy\\WorkBuddy.exe','C:\\e.exe'),false)
+ assert.equal(ai.isAppShortcut('App.lnk','C:\\e.exe','C:\\e.exe'),true)
+ // 目录清单含桌面/开始菜单/任务栏固定;环境变量可隔离
+ const dirs=ai.shortcutDirs({USERPROFILE:'C:\\Users\\01',APPDATA:'C:\\Users\\01\\AppData\\Roaming',ProgramData:'C:\\ProgramData',PUBLIC:'C:\\Users\\Public'})
+ assert.ok(dirs.some(d=>d.endsWith('Desktop')))
+ assert.ok(dirs.some(d=>d.includes('Start Menu')))
+ assert.ok(dirs.some(d=>d.endsWith('TaskBar')))
+ assert.deepEqual(ai.shortcutDirs({LAB_ICON_SHORTCUT_DIRS:'D:\\a;D:\\b'}),['D:\\a','D:\\b'])
+ // 设置 UI 与主进程接线
+ const settings=fs2.readFileSync(path2.join(__dirname,'settings.js'),'utf8')
+ for(const t of ['图标选择','黑色','白色','自定义','上传图片','appIconCustom','assets/icon-white.png'])
+   assert.ok(settings.includes(t),'icon UI has '+t)
+ const wb=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ for(const t of ['applyAppIcon','setIcon','tray.setImage','writeShortcutLink','ie4uinit','appIconCustom'])
+   assert.ok(wb.includes(t),'workbench icon wiring '+t)
+ assert.ok(fs2.existsSync(path2.join(__dirname,'assets','icon-white.png')),'white icon asset exists')
+ n++;console.log('PASS app icon ico/crop/mask/shortcut logic + wiring')}
  // 白名单迁移:多成员并集、大小写/尾斜杠去重、保留首次写法
  assert.deepEqual(gs.unionWhitelist([['D:\\发布资源','E:\\素材'],['d:\\发布资源\\','F:\\视频'],[],null,['  E:\\素材  ']]),
    ['D:\\发布资源','E:\\素材','F:\\视频'])
@@ -1201,7 +1247,7 @@ async function lazyExecutorTests(){
  const generalPart=settings.slice(settings.indexOf('async function generalPanel'),settings.indexOf('async function aboutPanel'))
  for(const t of ['外观主题','浅色','深色','跟随系统','关闭按钮动作','最小化到系统托盘','直接退出程序','开机自启动','静默启动'])
    assert.ok(generalPart.includes(t),'general has '+t)
- assert.ok(!generalPart.includes('快捷方式'),'shortcuts section removed from general')
+ assert.ok(!generalPart.includes("group('快捷方式')"),'shortcuts section removed from general')
  const shortcutsPart=settings.slice(settings.indexOf('function shortcutsPanel'),settings.indexOf('const SETTINGS_SECTIONS'))
  for(const t of ['在协作中心与工作区之间切换','打开下载面板','页内查找','搜索账号'])
    assert.ok(shortcutsPart.includes(t),'shortcuts has '+t)
@@ -1602,6 +1648,33 @@ async function updateJobTests(){
   assert.ok(wb29.includes("'Muse'+String")&&!wb29.includes('Muse名字获取中')&&!wb29.includes('账号名获取中'),'placeholder is muse name, not account name')
  assert.ok(rd29.includes('已连接|未连接|Connected'),'name anchored at avatar connected status')
   n++;console.log('PASS V1.7.29 no remark name/muse name on refresh/logout clears')
+ // V1.7.34:按服务器令牌识别设备(行为本体在 relay/relay-test.cjs)
+ const rc34=fs2.readFileSync(path2.join(__dirname,'relay-client.cjs'),'utf8')
+ const wb34=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
+ const relayPart34=settings.slice(settings.indexOf('async function relayPanel'),settings.indexOf('async function permissionsPanel'))
+ assert.ok(!settings.includes('设备名称/ID')&&!settings.includes('设备标识'),
+   'no device id field')
+ for(const t of ['中继服务器','服务器地址','服务器令牌','浏览器控制令牌','成员安装配置指令'])
+  assert.ok(relayPart34.includes(t),'relay panel sections: '+t)
+ // 服务器令牌管理已从桌面端删除:无管理板块/创建/撤销,无管理接口调用
+ for(const t of ['服务器令牌管理','创建新令牌','relayDeviceTokens','relayCreateDeviceToken','relayRevokeDeviceToken'])
+  assert.ok(!relayPart34.includes(t),'no server-token management in app: '+t)
+ assert.ok(!/主人|朋友|废掉|生成一把/.test(relayPart34),'professional wording only, no colloquial terms')
+ // 单行文字框与单行输入框同高同逻辑(--single-line-h),空状态/提示行共用 emptyRow
+ const css34=fs2.readFileSync(path2.join(__dirname,'workspace.css'),'utf8')
+ assert.ok(css34.includes('--single-line-h:38px')
+  &&css34.includes('height:var(--single-line-h)')
+  &&css34.includes('.group .emptyRow{display:flex;align-items:center')
+  &&css34.includes('min-height:var(--single-line-h)'),
+  'single-line box unified with input height')
+ assert.equal((css34.match(/\{/g)||[]).length,(css34.match(/\}/g)||[]).length,
+  'workspace.css braces balanced (no dead fragments swallowing rules)')
+ for(const t of ['/device/admin/tokens','listDeviceTokens','createDeviceToken','revokeDeviceToken','adminFetch'])
+  assert.ok(!rc34.includes(t)&&!wb34.includes(t),'no server-token management wiring: '+t)
+ assert.ok(!relayPart34.includes('deviceToken'),'server token never reaches renderer')
+ assert.ok(!rc34.includes('deviceId:config.deviceId')&&!rc34.includes('poll?device='),
+  'app sends no device id, server recognizes token')
+ n++;console.log('PASS V1.7.34 server-token identity, no in-app token management')
 
 }
 

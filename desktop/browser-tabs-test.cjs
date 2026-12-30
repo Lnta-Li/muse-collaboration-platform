@@ -258,7 +258,7 @@ async function main(){
     await p.screenshot({path:path.join(shotDir,'06-中继未配置引导.png')})
     await p.locator('label',{hasText:'服务器地址'}).locator('input').fill(relayUrl)
     await p.locator('label',{hasText:'设备名称'}).locator('input').fill('testdev')
-    await p.locator('label',{hasText:'设备令牌'}).locator('input').fill('dev-test-token')
+    await p.locator('label',{hasText:'服务器令牌'}).locator('input').fill('dev-test-token')
     await p.getByRole('button',{name:'测试连接'}).click()
     await p.waitForFunction(()=>document.body.textContent.includes('中继连接成功'))
     await p.locator('#ok').click()

@@ -81,8 +81,16 @@ async function main(){
   assert(!membersText.includes('手动输入')&&!membersText.includes('添加路径'),'manual path input absent')
   assert(membersText.includes('尚未保存网站密码'),'empty site passwords note')
   assert(!membersText.includes('备注名'),'no remark name in settings')
-  const emptyH=await p.evaluate(()=>{const el=[...document.querySelectorAll('.emptyRow')].find(e=>e.textContent.includes('尚未保存'));return el?el.getBoundingClientRect().height:0})
-  assert(emptyH>=50,'empty row height like normal row: '+emptyH)
+  // 单行文字框统一排版:与单行输入框同高(38),整框(卡片)同高,文字垂直居中、左对齐
+  const emptyGeo=await p.evaluate(()=>{const el=[...document.querySelectorAll('.emptyRow')].find(e=>e.textContent.includes('尚未保存'))
+    if(!el)return null
+    const range=document.createRange();range.selectNodeContents(el)
+    const card=el.closest('.group').getBoundingClientRect(),row=el.getBoundingClientRect(),text=range.getBoundingClientRect()
+    return {rowH:row.height,cardH:card.height,centerDelta:Math.abs((text.top+text.bottom)/2-(card.top+card.bottom)/2),
+      leftDelta:text.left-card.left}})
+  assert(emptyGeo&&Math.abs(emptyGeo.rowH-38)<0.5&&Math.abs(emptyGeo.cardH-38)<0.5,
+    'empty box same height as single-line input: '+JSON.stringify(emptyGeo))
+  assert(emptyGeo.centerDelta<1.5,'empty box text vertically centered: '+JSON.stringify(emptyGeo))
   await p.screenshot({path:path.join(shotDir,'02-成员账号.png')})
   // 密码箱已并入成员账号已保存的密码,无独立分类
   assert(membersText.includes('已保存的密码'),'saved passwords in members')
@@ -100,7 +108,26 @@ async function main(){
   assert(relayText.includes('文件白名单')&&relayText.includes('对所有成员生效'),'global whitelist in browser control')
   assert(relayText.includes('尚未添加文件夹'),'whitelist empty note')
   console.log('PASS global whitelist UI in browser control')
-  const copyBtn=p.getByRole('button',{name:'复制配置口令'})
+  // V1.7.34:删设备名称/ID 字段,只填地址+服务器令牌;三板块标题可区分
+  assert(!relayText.includes('设备名称/ID')&&!relayText.includes('设备标识'),
+    'no device id field')
+  assert(relayText.includes('服务器地址')&&relayText.includes('服务器令牌')&&!relayText.includes('服务器令牌管理')&&!relayText.includes('创建新令牌')&&relayText.includes('浏览器控制令牌')&&relayText.includes('成员安装配置指令')&&!relayText.includes('主人')&&!relayText.includes('朋友'),
+    'address + server token fields, three section titles')
+  console.log('PASS server-token-only relay config')
+  // 白名单空框与服务器地址输入框同高、文字居中(服务器令牌管理已从桌面端删除)
+  const boxGeo=await p.evaluate(()=>{const input=[...document.querySelectorAll('#settingsPage input')].find(e=>e.placeholder.includes('relay.example'))
+    const geo=t=>{const el=[...document.querySelectorAll('.emptyRow')].find(e=>e.textContent.includes(t));if(!el)return null
+      const range=document.createRange();range.selectNodeContents(el)
+      const card=el.closest('.group').getBoundingClientRect(),text=range.getBoundingClientRect()
+      return {cardH:card.height,centerDelta:Math.abs((text.top+text.bottom)/2-(card.top+card.bottom)/2)}}
+    return {inputH:input?input.getBoundingClientRect().height:0,
+      whitelist:geo('尚未添加文件夹')}})
+  for(const k of ['whitelist']){
+    assert(boxGeo[k]&&Math.abs(boxGeo[k].cardH-boxGeo.inputH)<0.5,
+      k+' box same height as input: '+JSON.stringify(boxGeo))
+    assert(boxGeo[k].centerDelta<1.5,k+' box text vertically centered: '+JSON.stringify(boxGeo))}
+  console.log('PASS single-line boxes unified height',JSON.stringify(boxGeo))
+  const copyBtn=p.getByRole('button',{name:'复制成员安装配置指令'})
   await copyBtn.scrollIntoViewIfNeeded()
   await p.screenshot({path:path.join(shotDir,'05-浏览器操控口令.png')})
   await copyBtn.click();await sleep(500)

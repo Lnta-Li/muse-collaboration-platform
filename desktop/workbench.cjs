@@ -6,7 +6,9 @@ const {nativeTheme,safeStorage}=require('electron')
 const {Vault,credentials}=require('./vault.cjs')
 const {BrowserStore}=require('./browser-store.cjs')
 const {RelayClient}=require('./relay-client.cjs')
-const {randomUUID}=require('node:crypto')
+const {randomUUID,createHash}=require('node:crypto')
+const {ICO_SIZES,buildIco,centerCropRect,roundedAlpha,isAppShortcut,shortcutDirs,listShortcuts}=require('./app-icon.cjs')
+const {spawn}=require('node:child_process')
 const {startAutomation}=require('./automation.cjs')
 const winPolicy=require('./window-policy.cjs')
 const {signIn}=require('./signin.cjs')
@@ -86,7 +88,101 @@ function generalState(){
  // 非测试时以 Windows 登录项实际状态为准(用户在系统设置里改过也如实显示,不覆盖其选择)。
  return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,
   autoLaunch:autoLaunchEnabled(),silentStart:ui.settings.silentStart,
-  floatCorner:ui.settings.floatCorner}
+  floatCorner:ui.settings.floatCorner,appIcon:ui.settings.appIcon,
+  customIconPreview:customIconPreview()}
+}
+
+// ===== 程序图标选择:黑色/白色 Muse/自定义图片 =====
+// 生效方式:运行中窗口与托盘 setIcon/setImage 立即换;桌面/开始菜单/
+// 任务栏固定快捷方式的 IconLocation 指向 userData 里生成的多尺寸 .ico
+// (文件名带内容哈希,换图即换路径,绕开 Windows 图标缓存),再通知 Shell
+// 刷新。exe 内嵌图标运行时改不了,快捷方式指向 .ico 后显示即同步。
+const iconDir=path.join(home,'icons')
+const customIconFile=path.join(iconDir,'custom-icon.png')
+let currentIcoPath=null
+function iconSourcePath(){
+ if(ui.settings.appIcon==='custom'&&fs.existsSync(customIconFile))return customIconFile
+ if(ui.settings.appIcon==='white')return path.join(__dirname,'assets','icon-white.png')
+ return path.join(__dirname,'assets','icon.png')
+}
+function customIconPreview(){
+ try{
+  if(!fs.existsSync(customIconFile))return null
+  const img=nativeImage.createFromPath(customIconFile)
+  return img.isEmpty()?null:img.resize({width:128,height:128}).toDataURL()
+ }catch{return null}
+}
+// 自定义图:居中裁正方形 -> 512 -> 圆角矩形遮罩;内置图本身已是圆角。
+function processedIconImage(){
+ let img=nativeImage.createFromPath(iconSourcePath())
+ if(img.isEmpty())img=nativeImage.createFromPath(path.join(__dirname,'assets','icon.png'))
+ if(img.isEmpty())return img
+ if(ui.settings.appIcon==='custom'){
+  const {width,height}=img.getSize()
+  img=img.crop(centerCropRect(width,height)).resize({width:512,height:512})
+  const bmp=roundedAlpha(img.toBitmap(),512,512)
+  img=nativeImage.createFromBitmap(bmp,{width:512,height:512})
+ }
+ return img
+}
+function writeAppIco(img){
+ fs.mkdirSync(iconDir,{recursive:true})
+ const ico=buildIco(ICO_SIZES.map(size=>({
+  size,png:img.resize({width:size,height:size}).toPNG()})))
+ const hash=createHash('sha256').update(ico).digest('hex').slice(0,12)
+ const file=path.join(iconDir,'app-icon-'+ui.settings.appIcon+'-'+hash+'.ico')
+ if(!fs.existsSync(file))fs.writeFileSync(file,ico)
+ // 只留当前 .ico,旧的清掉(快捷方式已改指向新文件)
+ for(const name of fs.readdirSync(iconDir))
+  if(/^app-icon-.*\.ico$/.test(name)&&path.join(iconDir,name)!==file)
+   try{fs.unlinkSync(path.join(iconDir,name))}catch{}
+ currentIcoPath=file
+ return file
+}
+function updateShortcutIcons(ico){
+ let found=0;const updated=[]
+ for(const lnk of listShortcuts(shortcutDirs())){
+  let link
+  try{link=shell.readShortcutLink(lnk)}catch{continue}
+  if(!isAppShortcut(path.basename(lnk),link.target,process.execPath))continue
+  found++
+  if(link.icon&&link.icon.toLowerCase()===ico.toLowerCase())continue
+  try{
+   shell.writeShortcutLink(lnk,'update',{icon:ico,iconIndex:0})
+   const now=new Date();fs.utimesSync(lnk,now,now)
+   updated.push(lnk)
+  }catch(e){logCrash('updateShortcutIcons',e)}
+ }
+ return {found,updated}
+}
+// 通知 Shell 刷新图标缓存(ie4uinit -show),桌面/开始菜单/任务栏固定
+// 图标随即重绘;不杀 explorer。任务栏固定项偶尔仍要等 Shell 下次刷新
+// 或重新固定,这是 Windows 图标缓存的限制。
+function refreshShellIcons(){
+ if(process.platform!=='win32'||process.env.LAB_ICON_SHORTCUT_DIRS)return
+ try{
+  spawn('ie4uinit.exe',['-show'],{windowsHide:true,stdio:'ignore'}).unref()
+ }catch{}
+}
+function applyAppIcon(){
+ try{
+  const img=processedIconImage()
+  if(img.isEmpty())return {ok:false,message:'图标图片读取失败'}
+  const winIcon=img.resize({width:256,height:256})
+  for(const w of BrowserWindow.getAllWindows())
+   if(!w.isDestroyed())try{w.setIcon(winIcon)}catch{}
+  if(tray&&!tray.isDestroyed())
+   try{tray.setImage(img.resize({width:32,height:32}))}catch{}
+  const ico=writeAppIco(img)
+  fs.writeFileSync(path.join(iconDir,'.applied'),ui.settings.appIcon)
+  const sc=updateShortcutIcons(ico)
+  if(sc.updated.length)refreshShellIcons()
+  return {ok:true,ico,shortcutsFound:sc.found,shortcutsUpdated:sc.updated.length}
+ }catch(e){logCrash('applyAppIcon',e);return {ok:false,message:'图标应用失败，请重试'}}
+}
+function currentWindowIcon(){
+ return currentIcoPath&&fs.existsSync(currentIcoPath)
+  ?currentIcoPath:path.join(__dirname,'assets','app.ico')
 }
 function applyTheme(){
  // themeSource 驱动全部窗口的 prefers-color-scheme 与 light-dark():
@@ -459,7 +555,7 @@ function installUpdate(){
 function ensureTray(){
  if(tray&&!tray.isDestroyed())return tray
  try{
-  let icon=nativeImage.createFromPath(path.join(__dirname,'assets','icon.png'))
+  let icon=processedIconImage()
   if(!icon.isEmpty())icon=icon.resize({width:32,height:32})
   tray=new Tray(icon.isEmpty()?path.join(__dirname,'assets','icon.png'):icon)
   tray.setToolTip('多AI协作平台')
@@ -528,7 +624,7 @@ const alerts=new AccountAlerts({
  focus:activateMember,
  show:(id,kind,click)=>{
    if(!Notification.isSupported())return
-   const n=new Notification({title:displayName(members.get(id)),body:kind==='complete'?'任务已完成 · 点击查看':'有新消息 · 点击查看',icon:path.join(__dirname,'assets','icon.png')})
+   const n=new Notification({title:displayName(members.get(id)),body:kind==='complete'?'任务已完成 · 点击查看':'有新消息 · 点击查看',icon:iconSourcePath()})
    n.on('click',click)
    n.on('failed',()=>notify('',{error:'请检查 Windows 通知设置'}))
    n.show()
@@ -876,6 +972,12 @@ async function handle(d){
    if(d.key==='theme')applyTheme()
    if(d.key==='autoLaunch')applyAutoLaunch(ui.settings.autoLaunch)
    if(d.key==='silentStart')applySilentStart()
+   if(d.key==='appIcon'){
+     if(ui.settings.appIcon==='custom'&&!fs.existsSync(customIconFile))
+       return {...generalState(),ok:false,message:'尚未上传自定义图标'}
+     const r=applyAppIcon()
+     return {...generalState(),...r}
+   }
    return generalState()
  }
  // 文件白名单:全局一份,对所有成员生效。
@@ -890,6 +992,22 @@ async function handle(d){
    ui.fileWhitelist=cleanWhitelist([...(ui.fileWhitelist||[]),r.filePaths[0]])
    saveUi(true);return ui.fileWhitelist
  }
+ if(d.op==='appIconCustom'){
+   const dataUrl=String(d.dataUrl||'')
+   if(!/^data:image\//.test(dataUrl)||dataUrl.length>12*1024*1024)
+     return {ok:false,message:'图片过大或格式不支持，请换一张'}
+   let img=nativeImage.createFromDataURL(dataUrl)
+   if(img.isEmpty())return {ok:false,message:'图片读取失败，请换一张'}
+   const {width,height}=img.getSize()
+   img=img.crop(centerCropRect(width,height)).resize({width:512,height:512})
+   img=nativeImage.createFromBitmap(roundedAlpha(img.toBitmap(),512,512),
+     {width:512,height:512})
+   fs.mkdirSync(iconDir,{recursive:true})
+   fs.writeFileSync(customIconFile,img.toPNG())
+   ui.settings=setGeneral(ui.settings,'appIcon','custom');saveUi(true)
+   const r=applyAppIcon()
+   return {...generalState(),...r}
+ }
  if(d.op==='permissions')return getPermissions()
  if(d.op.startsWith('relay')){
    try{
@@ -897,7 +1015,7 @@ async function handle(d){
      if(d.op==='relaySave')return {ok:true,...relay.save(d)}
      if(d.op==='relayClear')return {ok:true,...relay.clear()}
      if(d.op==='relayTest')return await relay.test(d)
-     // 复制控制令牌:主进程直接写剪贴板,令牌本体不进渲染进程。
+     // 复制浏览器控制令牌:主进程直接写入剪贴板,令牌本体不进入渲染进程。
      // scope='admin' 或成员编号;成员编号必须对应现有成员。
      if(d.op==='relayCopyToken'||d.op==='relayRotateToken'){
        const scope=String(d.scope||'')
@@ -1682,7 +1800,7 @@ function setWindowMode(entry,mode,opts={}){
    entry.floatBounds=fb
    const fw2=new BrowserWindow({x:fb.x,y:fb.y,width:fb.width,height:fb.height,...winPolicy.floatWindowOptions(),
      minWidth:winPolicy.FLOAT_MIN_WIDTH,minHeight:winPolicy.FLOAT_MIN_HEIGHT,
-     title:'AI 悬浮窗 · '+displayName(activeTabOf(entry)?.member||{}),icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
+     title:'AI 悬浮窗 · '+displayName(activeTabOf(entry)?.member||{}),icon:currentWindowIcon(),autoHideMenuBar:true,
      webPreferences:{...safe,partition:'local-shell'}})
    fw2.removeMenu()
    try{fw2.setAspectRatio(winPolicy.FLOAT_ASPECT)}catch{} // 拖拽宽高始终等比,不单独调宽/高
@@ -1798,7 +1916,7 @@ function createBrowserWindow(opts={}){
  // 不用原生 titleBarOverlay:它不透明盖住外壳 AI 边框右上角;窗口按钮自绘在外壳层
  const bw=new BrowserWindow({...bounds,...winPolicy.browserWindowOptions(opts.owner),minWidth:640,minHeight:480,title:'新建网页',
    titleBarStyle:'hidden',
-   icon:path.join(__dirname,'assets','app.ico'),autoHideMenuBar:true,
+   icon:currentWindowIcon(),autoHideMenuBar:true,
    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
  bw.removeMenu()
  const entry={win:bw,owner:opts.owner==='ai'?'ai':'user',aiMemberId:opts.aiMemberId||null,tabs:[],activeTabId:null,findOpen:false,chromeH:88,mode:'front',paused:false,operating:0,session:false,sessionTimer:null,floatWin:null,lockView:null,capsuleView:null,floatTopView:null,savedBounds:null,floatBounds:null,userMinimized:false,pendingMode:null,_presentTimer:null}
@@ -2268,6 +2386,11 @@ const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#
 app.on('second-instance',()=>presentMain())
 app.whenReady().then(async()=>{
  ensureTray() // 托盘先于主窗口常驻,静默启动时它是唯一的入口
+ // 图标自愈:用户选过图标(.applied 标记)或当前非默认时,启动即重申
+ // 窗口/托盘/快捷方式,覆盖更新或快捷方式被改回后自动恢复;从未选过
+ // 则不碰任何快捷方式,保持旧行为。
+ if(ui.settings.appIcon!=='black'||fs.existsSync(path.join(iconDir,'.applied')))
+  applyAppIcon()
  syncLoginItemArgs()
  let downloadsBase
  try{downloadsBase=app.getPath('downloads')}catch{downloadsBase=path.join(home,'Downloads');fs.mkdirSync(downloadsBase,{recursive:true})}
@@ -2322,7 +2445,7 @@ app.whenReady().then(async()=>{
  const wb=ui.window&&[ui.window.x,ui.window.y,ui.window.width,ui.window.height].every(Number.isFinite)
    ?{x:Math.round(ui.window.x),y:Math.round(ui.window.y),width:Math.max(580,Math.round(ui.window.width)),height:Math.max(530,Math.round(ui.window.height))}:{}
  applyTheme()
- win=new BrowserWindow({width:1360,height:900,...wb,show:!silentLaunch,skipTaskbar:false,focusable:true,minimizable:true,maximizable:true,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
+ win=new BrowserWindow({width:1360,height:900,...wb,show:!silentLaunch,skipTaskbar:false,focusable:true,minimizable:true,maximizable:true,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:currentWindowIcon(),
     webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
  if(ui.window?.maximized){if(silentLaunch)pendingMaximize=true;else win.maximize()}
  nativeTheme.on('updated',()=>{

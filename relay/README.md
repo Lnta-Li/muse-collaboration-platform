@@ -5,14 +5,19 @@
 不依赖任何第三方桥接服务；随仓库提供，自行部署、自行保管令牌。
 
 ```
-控制端 ──POST /command（控制令牌）──▶ 中继 ──长轮询下发──▶ 桌面应用（设备令牌）
+控制端 ──POST /command（浏览器控制令牌）──▶ 中继 ──长轮询下发──▶ 桌面应用（服务器令牌）
 
-控制令牌分两种范围：
+每台设备使用专属**服务器令牌**连接中继，服务器按令牌识别设备，无需设备标识。
+**浏览器控制令牌**是 Muse 向内建浏览器发送指令的授权令牌，按「设备 + 范围」隔离，每台设备内分两种范围：
 
-- **管理员令牌**：可操作全部成员身份。部署时生成的控制令牌就是管理员令牌。
-- **成员令牌**：每个成员一把，只能操作自己身份的内建浏览器。命令指定其他
+- **管理员令牌**：可操作本设备全部成员身份。部署时生成的浏览器控制令牌是管理员
+  设备的管理员令牌；其他设备在各自应用设置中生成。
+- **成员令牌**：每位成员一枚，只能操作自身身份的内建浏览器。命令指定其他
   `member` 时中继直接返回 403；不指定 `member` 时自动落到该成员；`tabs` /
-  `state` 只见自己身份的标签。成员令牌在应用设置里生成，不需要手动部署。
+  `state` 只见自己身份的标签。成员令牌在应用设置中生成，不需要手动部署。
+- **设备隔离**：两台设备上同名的成员互不覆盖；浏览器控制令牌只能操作其所属
+  设备的电脑，命令指定其他 `deviceId` 直接 403，不指定则自动落到
+  令牌所属设备（正常不用填 `deviceId`）。
 控制端 ◀────────── 执行结果 ──────── 中继 ◀─POST /device/result─ 桌面应用
 ```
 
@@ -25,7 +30,7 @@
 
 ## 部署
 
-1. 生成两把不同的令牌（设备令牌给桌面应用，管理员控制令牌给控制端）：
+1. 创建两个不同的令牌（服务器令牌供桌面应用连接中继，管理员浏览器控制令牌供控制端使用）：
 
    ```bash
    node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"  # 运行两次
@@ -41,8 +46,8 @@
 
    ```bash
    RELAY_HOST=127.0.0.1 RELAY_PORT=18767 \
-   RELAY_DEVICE_TOKEN_SHA256=<设备令牌哈希> \
-   RELAY_CONTROLLER_TOKEN_SHA256=<控制令牌哈希> \
+   RELAY_DEVICE_TOKEN_SHA256=<服务器令牌哈希> \
+   RELAY_CONTROLLER_TOKEN_SHA256=<浏览器控制令牌哈希> \
    node server.cjs
    ```
 
@@ -75,22 +80,37 @@
 
 - 服务器地址：反向代理后的完整地址，如 `https://relay.example.com`
   或 `https://example.com/collab-relay`。
-- 设备名称/ID：多台电脑共用一个中继时用它区分，如 `designer01`、`laptop`。
-- 设备令牌：上面生成的设备令牌。只保存在本机、经系统加密存储，不上传。
+- 服务器令牌：部署时创建的服务器令牌。仅保存在本机并经系统加密存储，不上传。
 - 保存后点「测试连接」确认连通。未配置时该功能关闭，应用照常使用、不报错。
 
-### 控制令牌（复制与重置）
+### 其他设备接入（服务器令牌的创建与撤销）
 
-同一设置页的「控制令牌」分组里：
+部署时创建的服务器令牌为管理员设备的令牌，也是唯一可管理其他服务器令牌的令牌。
+管理员在应用中打开 设置 →「浏览器操控」→「服务器令牌」：
+
+- **创建新令牌**：点击按钮并确认后，完整配置（服务器地址 + 新服务器令牌）
+  自动复制到剪贴板，供其他设备填写至其应用「浏览器操控」设置中；该设备
+  连接后在各自应用中生成浏览器控制令牌。令牌仅在创建时显示一次，服务器仅
+  存哈希。
+- **撤销令牌**：列表仅显示掩码、创建时间与在线状态；点击「撤销」后，使用
+  该令牌的设备立即断开，其全部浏览器控制令牌一并失效。管理员设备的令牌
+  不可撤销，其他设备的令牌也无权创建或撤销其他令牌。
+- 升级已有中继：用新 `relay/server.cjs` 覆盖服务器旧文件、保留
+  `relay-tokens.json` 并重启进程即可。现有服务器令牌成为管理员设备的令牌，
+  现有浏览器控制令牌归属该设备，设备上无需重新填写任何配置。
+
+### 浏览器控制令牌（复制与重置）
+
+同一设置页的「浏览器控制令牌」分组中：
 
 - **管理员令牌**：若本机已有控制端配置文件 `~/.collab-relay/controller.json`
-  （含 `url` / `token` / `deviceId`）且地址与上面配置一致，应用首次启动会自动
+  （含 `url` / `token`）且地址与上面配置一致，应用首次启动会自动
   导入，掩码显示；点「复制」经二次确认后复制到剪贴板。
 - **成员令牌**：每个成员一行，点「生成」即为该成员生成专属令牌，点「复制」
-  复制。把口令（设置页「配置口令」按成员复制）发给对应成员 Muse，令牌则
-  通过安全连接器录入，不要写在聊天明文里。
-- **重置**：点任意一把令牌的「重置」并确认，应用生成新令牌、只把新令牌的
-  SHA-256 哈希同步到中继服务器（`POST /device/rotate-token`，设备令牌鉴权），
+  复制。将「成员安装配置指令」（在设置页按成员复制）发送给对应成员 Muse，浏览器控制令牌则
+  通过安全连接器录入，不要在聊天中明文发送。
+- **重置**：点击任意一枚令牌的「重置」并确认，应用生成新令牌，并仅将新令牌的
+  SHA-256 哈希同步至中继服务器（`POST /device/rotate-token`，以服务器令牌鉴权），
   旧令牌立即失效，已配置的 Muse 需重新录入。重置成员令牌只影响该成员；
   重置管理员令牌会同步回写本机 `controller.json`，已有通道不断。
 - 令牌本体只保存在应用本机加密配置里；服务器只存哈希，落在中继目录的
@@ -100,7 +120,7 @@
 ## 控制端调用
 
 ```bash
-RELAY_URL=https://relay.example.com RELAY_TOKEN=<控制令牌> RELAY_DEVICE=designer01 \
+RELAY_URL=https://relay.example.com RELAY_TOKEN=<浏览器控制令牌> \
   node controller.cjs '{"member":"MAIN","action":"state"}'
 ```
 
@@ -123,20 +143,25 @@ node controller.cjs --config relay-controller.json '{"member":"MAIN","action":"t
 | 接口 | 鉴权 | 说明 |
 | --- | --- | --- |
 | `GET /health` | 无 | 存活与设备在线状态（不含敏感信息） |
-| `POST /command` | 控制令牌 | 下发命令并等待结果（默认 60 秒超时）；成员令牌越界返回 403 |
-| `GET /device/status?device=<id>` | 控制令牌 | 查询设备在线状态与令牌范围 |
-| `POST /device/rotate-token` | 设备令牌 | 应用同步新控制令牌哈希（`{scope, member?, tokenHash}`） |
-| `GET /device/token-scopes` | 设备令牌 | 查询已配置的令牌范围（不含哈希） |
-| `POST /device/hello` | 设备令牌 | 应用测试连接 |
-| `GET /device/poll?device=<id>` | 设备令牌 | 应用长轮询取命令 |
-| `POST /device/result` | 设备令牌 | 应用回传执行结果 |
+| `POST /command` | 浏览器控制令牌 | 下发命令并等待结果（默认 60 秒超时）；成员令牌越界返回 403 |
+| `GET /device/status?device=<id>` | 浏览器控制令牌 | 查询设备在线状态与令牌范围 |
+| `POST /device/rotate-token` | 服务器令牌 | 应用同步新浏览器控制令牌哈希（`{scope, member?, tokenHash}`） |
+| `GET /device/token-scopes` | 服务器令牌 | 查询已配置的令牌范围（不含哈希） |
+| `POST /device/hello` | 服务器令牌 | 应用测试连接 |
+| `GET /device/poll?device=<id>` | 服务器令牌 | 应用长轮询取命令 |
+| `POST /device/result` | 服务器令牌 | 应用回传执行结果（只能回本设备命令） |
+| `GET /internal/admin/tokens` | 内部后台凭据 | 列出服务器令牌（掩码/备注/创建时间/在线状态），仅服务器本机直连 |
+| `POST /internal/admin/tokens` | 内部后台凭据 | 创建新服务器令牌（可带 `label` 备注，仅返回一次），仅服务器本机直连 |
+| `POST /internal/admin/tokens/<id>/label` | 内部后台凭据 | 修改服务器令牌备注，仅服务器本机直连 |
+| `POST /internal/admin/tokens/<id>/revoke` | 内部后台凭据 | 撤销服务器令牌（对应设备立即断开），仅服务器本机直连 |
 
-令牌通过请求头 `x-relay-token` 或 `Authorization: Bearer <令牌>` 传递。
+令牌通过请求头 `x-relay-token` 或 `Authorization: Bearer <令牌>` 传递。服务器令牌的创建/撤销/备注只走内部管理接口（独立后台凭据 `RELAY_INTERNAL_ADMIN_TOKEN_SHA256`，请求头 `x-internal-admin-token`，仅本机直连且无转发头，公开 `/device/admin/tokens` 已关闭），由 tools 管理员后台在服务器侧调用。
 
-成员令牌调用示例（`member` 填自己编号或不填，填别人会被 403 拒绝）：
+成员令牌调用示例（`member` 填写自身编号或不填，填写其他成员编号将被 403 拒绝；
+不用填 `deviceId`，令牌自动落到所属设备）：
 
 ```bash
-RELAY_URL=https://relay.example.com RELAY_TOKEN=<成员B的令牌> RELAY_DEVICE=designer01 \
+RELAY_URL=https://relay.example.com RELAY_TOKEN=<成员B的令牌> \
   node controller.cjs '{"member":"B","action":"tabs"}'
 ```
 

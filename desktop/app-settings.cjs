@@ -6,8 +6,10 @@ const THEMES=['light','dark','system']
 const CLOSE_ACTIONS=['tray','quit']
 // 悬浮小窗默认角落:左上/右上/左下/右下,默认左下角(Leo 2026-12-29)。
 const FLOAT_CORNERS=['top-left','top-right','bottom-left','bottom-right']
+// 程序图标:黑色 Muse(默认,旧行为)/白色 Muse/自定义图片。
+const APP_ICONS=['black','white','custom']
 // 默认值保持旧行为:外观跟随系统(旧版即如此)、关闭按钮直接退出(旧版即如此)、开机不自启、非静默启动。
-const GENERAL_DEFAULTS=Object.freeze({theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,floatCorner:'bottom-left'})
+const GENERAL_DEFAULTS=Object.freeze({theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,floatCorner:'bottom-left',appIcon:'black'})
 // 静默启动:仅开机自启动的登录项带此参数;手动打开(无参数)永远正常显示窗口,
 // 即使静默启动开关开着。参数与开关同时成立才隐藏窗口,开关关掉后残留参数也不生效。
 const SILENT_ARG='--silent'
@@ -25,7 +27,8 @@ function normalizeGeneral(input){
     closeAction:CLOSE_ACTIONS.includes(s.closeAction)?s.closeAction:GENERAL_DEFAULTS.closeAction,
     autoLaunch:typeof s.autoLaunch==='boolean'?s.autoLaunch:GENERAL_DEFAULTS.autoLaunch,
     silentStart:typeof s.silentStart==='boolean'?s.silentStart:GENERAL_DEFAULTS.silentStart,
-    floatCorner:FLOAT_CORNERS.includes(s.floatCorner)?s.floatCorner:GENERAL_DEFAULTS.floatCorner
+    floatCorner:FLOAT_CORNERS.includes(s.floatCorner)?s.floatCorner:GENERAL_DEFAULTS.floatCorner,
+    appIcon:APP_ICONS.includes(s.appIcon)?s.appIcon:GENERAL_DEFAULTS.appIcon
   }
 }
 function setGeneral(current,key,value){
@@ -35,6 +38,7 @@ function setGeneral(current,key,value){
   else if(key==='autoLaunch'&&typeof value==='boolean')next.autoLaunch=value
   else if(key==='silentStart'&&typeof value==='boolean')next.silentStart=value
   else if(key==='floatCorner'&&FLOAT_CORNERS.includes(value))next.floatCorner=value
+  else if(key==='appIcon'&&APP_ICONS.includes(value))next.appIcon=value
   else throw Error('Invalid general setting')
   return next
 }
@@ -64,4 +68,4 @@ const MENU_CHROME=38+12+2
 function menuWindowHeight(items){
   return MENU_CHROME+(Array.isArray(items)?items:[]).reduce((n,i)=>n+(i&&i.type==='separator'?11:35),0)
 }
-module.exports={THEMES,CLOSE_ACTIONS,FLOAT_CORNERS,GENERAL_DEFAULTS,SILENT_ARG,loginItemArgs,shouldStartHidden,normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist,MENU_CHROME,menuWindowHeight}
+module.exports={THEMES,CLOSE_ACTIONS,FLOAT_CORNERS,APP_ICONS,GENERAL_DEFAULTS,SILENT_ARG,loginItemArgs,shouldStartHidden,normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist,MENU_CHROME,menuWindowHeight}

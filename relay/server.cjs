@@ -2,57 +2,109 @@
 // 多AI协作平台 · 独立中继服务(零依赖,Node 18+)
 // 控制端 POST /command -> 中继排队 -> 应用长轮询 GET /device/poll 取走执行
 // -> 应用 POST /device/result 回传 -> 控制端拿到结果。
-// 鉴权:设备令牌与控制令牌分离;服务端只存 SHA-256 哈希。
-// 控制令牌分两种范围:
-//   管理员令牌:可操作全部成员身份(环境变量 RELAY_CONTROLLER_TOKEN_SHA256,
-//               在应用设置里重置后以令牌状态文件为准)。
-//   成员令牌:每个成员一把,只能操作自己身份;命令指定其他 member 直接 403,
-//             不指定 member 时自动落到该成员。哈希按成员存令牌状态文件。
-// 令牌状态文件(RELAY_TOKENS_FILE,默认与 server.cjs 同目录 relay-tokens.json)
-// 只存哈希,由应用经设备令牌鉴权的 /device/rotate-token 写入,重启不丢。
+// 鉴权:服务器令牌与浏览器控制令牌分离;服务端只存 SHA-256 哈希。
+//
+// 多台设备共用同一中继:每台设备使用专属服务器令牌,服务器按令牌识别设备
+// (不需要设备标识),令牌哈希映射到内部设备记录。浏览器控制令牌按
+// 「设备记录 + 范围」隔离:两台设备上同名的成员互不覆盖,浏览器控制令牌绑定
+// 所属设备,命令指定其他 deviceId 直接 403,不指定则落到令牌所属
+// 设备,指令仅发送至对应设备。
+// 管理员设备:部署时创建的服务器令牌(RELAY_DEVICE_TOKEN_SHA256)即管理员设备
+// 的令牌,迁移时标记 owner;旧版令牌状态文件({adminHash,members})首次
+// 启动自动归到管理员设备名下,原有设备与浏览器控制令牌无需重新填写。服务器令牌
+// 的创建/撤销/备注只走服务器内部管理接口(/internal/admin/tokens,独立后台
+// 凭据 RELAY_INTERNAL_ADMIN_TOKEN_SHA256 + 本机直连 + 无转发头,Caddy 对外
+// 404),公开 /device/admin/tokens 已关闭;撤销后该设备立即断开,其浏览器
+// 控制令牌一并失效。tools 管理员后台在服务器侧调用内部接口。
+// 浏览器控制令牌分两种范围(每台设备内):
+//   管理员令牌:可操作本设备全部成员身份(管理员设备的初始管理员令牌
+//               来自 RELAY_CONTROLLER_TOKEN_SHA256,在应用设置里重置
+//               后以令牌状态文件为准;其他设备在自己应用里生成)。
+//   成员令牌:每位成员一枚,仅可操作自身身份;命令指定其他 member
+//             直接 403,不指定 member 时自动落到该成员。
+// 令牌状态文件(RELAY_TOKENS_FILE,默认与 server.cjs 同目录
+// relay-tokens.json)只存哈希,重启不丢;顶层 adminHash/members 仍
+// 镜像管理员设备的浏览器控制令牌,回退旧版 server.cjs 时管理员通道照常。
 const http=require('node:http'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path')
 const PORT=Number(process.env.RELAY_PORT||18767)
 const HOST=process.env.RELAY_HOST||'127.0.0.1'
 const sha256=s=>crypto.createHash('sha256').update(String(s)).digest('hex')
 const DEVICE_HASH=(process.env.RELAY_DEVICE_TOKEN_SHA256||(process.env.RELAY_DEVICE_TOKEN?sha256(process.env.RELAY_DEVICE_TOKEN):'')).toLowerCase()
+const INTERNAL_ADMIN_HASH=(process.env.RELAY_INTERNAL_ADMIN_TOKEN_SHA256||'').toLowerCase()
 const ENV_ADMIN_HASH=(process.env.RELAY_CONTROLLER_TOKEN_SHA256||(process.env.RELAY_CONTROLLER_TOKEN?sha256(process.env.RELAY_CONTROLLER_TOKEN):'')).toLowerCase()
 if(!DEVICE_HASH||!ENV_ADMIN_HASH){
   console.error('缺少令牌配置:请设置 RELAY_DEVICE_TOKEN_SHA256 与 RELAY_CONTROLLER_TOKEN_SHA256(或对应的明文 *_TOKEN)。见 README.md。')
   process.exit(1)
 }
 const TOKENS_FILE=process.env.RELAY_TOKENS_FILE||path.join(__dirname,'relay-tokens.json')
+const OWNER_ID='designer01' // 管理员设备内部记录 ID(不出现在界面上)
 const isHash=s=>/^[0-9a-f]{64}$/.test(String(s||'').toLowerCase())
 const cleanMember=s=>String(s||'').trim().toUpperCase().slice(0,32)
-// 令牌状态:{adminHash?:string, members:{成员编号:哈希}};文件缺失/损坏时回退到环境变量。
-let tokenState={members:{}}
+const maskToken=t=>t.length>8?t.slice(0,4)+'••••••••'+t.slice(-4):'••••••••'
+// 状态:{version:3,devices:{内部ID:{owner?,deviceTokenHash?,mask,
+//   createdAt,lastSeen,control:{adminHash?,members:{成员:哈希}}}},
+//   adminHash/members 为管理员浏览器控制令牌的旧版镜像}
+let state={version:3,devices:{}}
+function cleanControl(input){
+  const out={members:{}}
+  if(!input||typeof input!=='object')return out
+  if(isHash(input.adminHash))out.adminHash=String(input.adminHash).toLowerCase()
+  if(input.members&&typeof input.members==='object')
+    for(const [code,hash] of Object.entries(input.members))
+      if(/^[A-Z0-9_-]{1,32}$/.test(cleanMember(code))&&isHash(hash))
+        out.members[cleanMember(code)]=String(hash).toLowerCase()
+  return out
+}
+function cleanRecord(input){
+  const rec={mask:String(input?.mask||'').slice(0,32),
+    label:String(input?.label||'').trim().slice(0,60),
+    createdAt:Number(input?.createdAt)||null,
+    lastSeen:Number(input?.lastSeen)||0,
+    control:cleanControl(input?.control||input)}
+  if(input?.owner)rec.owner=true
+  if(isHash(input?.deviceTokenHash))
+    rec.deviceTokenHash=String(input.deviceTokenHash).toLowerCase()
+  return rec
+}
 try{
   const saved=JSON.parse(fs.readFileSync(TOKENS_FILE,'utf8'))
   if(saved&&typeof saved==='object'){
-    if(isHash(saved.adminHash))tokenState.adminHash=String(saved.adminHash).toLowerCase()
-    if(saved.members&&typeof saved.members==='object')
-      for(const [code,hash] of Object.entries(saved.members))
-        if(/^[A-Z0-9_-]{1,32}$/.test(cleanMember(code))&&isHash(hash))
-          tokenState.members[cleanMember(code)]=String(hash).toLowerCase()
+    if(saved.devices&&typeof saved.devices==='object'){
+      for(const [id,rec] of Object.entries(saved.devices))
+        if(/^[\w-]{1,64}$/.test(id))state.devices[id]=cleanRecord(rec)
+    }else if(saved.adminHash||saved.members){
+      // 旧版状态:现有浏览器控制令牌整体归管理员设备(现有服务器令牌的管理员)
+      state.devices[OWNER_ID]=cleanRecord({owner:true,control:saved})
+    }
   }
 }catch{}
-// 可选:环境变量预置成员哈希 {"B":"<哈希>"};状态文件里已有的同成员优先。
+if(!state.devices[OWNER_ID])
+  state.devices[OWNER_ID]=cleanRecord({owner:true,control:{}})
+state.devices[OWNER_ID].owner=true
+// 可选:环境变量预置成员哈希 {"B":"<哈希>"};归管理员设备,状态文件已有优先。
 try{
   const preset=JSON.parse(process.env.RELAY_MEMBER_TOKEN_HASHES||'{}')
+  const owner=state.devices[OWNER_ID]
   for(const [code,hash] of Object.entries(preset))
-    if(isHash(hash)&&!tokenState.members[cleanMember(code)])
-      tokenState.members[cleanMember(code)]=String(hash).toLowerCase()
+    if(isHash(hash)&&!owner.control.members[cleanMember(code)])
+      owner.control.members[cleanMember(code)]=String(hash).toLowerCase()
 }catch{}
-function persistTokens(){
+function persistState(){
+  const owner=state.devices[OWNER_ID]
+  const out={version:3,devices:state.devices,
+    adminHash:owner?.control.adminHash,members:owner?.control.members||{}}
+  if(!out.adminHash)delete out.adminHash
   const tmp=TOKENS_FILE+'.tmp'
-  fs.writeFileSync(tmp,JSON.stringify(tokenState,null,2)+'\n',{mode:0o600})
+  fs.writeFileSync(tmp,JSON.stringify(out,null,2)+'\n',{mode:0o600})
   fs.renameSync(tmp,TOKENS_FILE)
 }
-const adminHash=()=>tokenState.adminHash||ENV_ADMIN_HASH
-const devices=new Map() // deviceId -> {queue:[],waiters:[],lastSeen:0}
+try{persistState()}catch(e){console.error('persist migrated state failed',e.message)}
+const adminHashOf=(id,rec)=>rec.control.adminHash||(id===OWNER_ID?ENV_ADMIN_HASH:'')
+const queues=new Map() // 内部ID -> {queue:[],waiters:[],lastSeen:0}
 const pending=new Map() // commandId -> {resolve,timer,deviceId}
-const deviceOf=id=>{
-  if(!devices.has(id))devices.set(id,{queue:[],waiters:[],lastSeen:0})
-  return devices.get(id)
+const queueOf=id=>{
+  if(!queues.has(id))queues.set(id,{queue:[],waiters:[],lastSeen:0})
+  return queues.get(id)
 }
 function hashEq(raw,hash){
   if(!raw||!hash)return false
@@ -60,14 +112,54 @@ function hashEq(raw,hash){
   return a.length===b.length&&crypto.timingSafeEqual(a,b)
 }
 const rawToken=req=>req.headers['x-relay-token']||String(req.headers.authorization||'').replace(/^Bearer\s+/i,'')
-const deviceOk=req=>hashEq(rawToken(req),DEVICE_HASH)
-// 返回控制令牌范围:{type:'admin'} | {type:'member',member:'B'} | null
+// 按服务器令牌识别设备:其他服务器令牌查哈希映射,现有令牌(env 哈希)认管理员设备
+function deviceAuth(req){
+  const raw=rawToken(req)
+  if(!raw)return null
+  for(const [id,rec] of Object.entries(state.devices))
+    if(rec.deviceTokenHash&&hashEq(raw,rec.deviceTokenHash))
+      return {deviceId:id,record:rec,isOwner:!!rec.owner}
+  if(hashEq(raw,DEVICE_HASH))
+    return {deviceId:OWNER_ID,record:state.devices[OWNER_ID],isOwner:true}
+  return null
+}
+function touchDevice(auth){
+  const now=Date.now()
+  queueOf(auth.deviceId).lastSeen=now
+  const stale=now-(auth.record.lastSeen||0)>30000
+  auth.record.lastSeen=now
+  if(stale){try{persistState()}catch{}}
+}
+function tokenView(id,rec,selfId){
+  const q=queues.get(id)
+  const lastSeen=Math.max(rec.lastSeen||0,q?.lastSeen||0)||null
+  return {id,mask:rec.mask||'',label:rec.label||'',owner:!!rec.owner,self:id===selfId,
+    createdAt:rec.createdAt||null,
+    online:!!lastSeen&&Date.now()-lastSeen<40000,lastSeen,
+    controlAdmin:!!adminHashOf(id,rec),
+    controlMembers:Object.keys(rec.control.members).sort()}
+}
+function dropDeviceQueue(id,reason){
+  const dev=queues.get(id)
+  if(dev){
+    for(const w of dev.waiters){clearTimeout(w.timer);w.resolve(null)}
+    dev.waiters=[];dev.queue=[]
+  }
+  for(const [cid,p] of [...pending.entries()])
+    if(p.deviceId===id){pending.delete(cid);clearTimeout(p.timer)
+      p.resolve({ok:false,code:'device_unavailable',layer:'relay',stage:'queued',
+        error:reason,deviceId:id,retryable:false,mayHaveExecuted:false})}
+}
+// 返回浏览器控制令牌范围:{type:'admin',deviceId} |
+// {type:'member',member:'B',deviceId} | null
 function controlScope(req){
   const raw=rawToken(req)
   if(!raw)return null
-  if(hashEq(raw,adminHash()))return {type:'admin'}
-  for(const [code,hash] of Object.entries(tokenState.members))
-    if(hashEq(raw,hash))return {type:'member',member:code}
+  for(const [id,rec] of Object.entries(state.devices)){
+    if(hashEq(raw,adminHashOf(id,rec)))return {type:'admin',deviceId:id}
+    for(const [code,hash] of Object.entries(rec.control.members))
+      if(hashEq(raw,hash))return {type:'member',member:code,deviceId:id}
+  }
   return null
 }
 function reply(res,code,obj){
@@ -92,47 +184,112 @@ const server=http.createServer(async(req,res)=>{
   const pathname=url.pathname.replace(/\/+$/,'')||'/'
   try{
     if(req.method==='GET'&&(pathname==='/'||pathname==='/health'))
-      return reply(res,200,{ok:true,service:'collab-relay',devices:[...devices.entries()].map(([id,d])=>({id,online:Date.now()-d.lastSeen<40000,lastSeen:d.lastSeen||null}))})
-    if(pathname.startsWith('/device/')&&pathname!=='/device/status'){
-      if(!deviceOk(req))return reply(res,401,{ok:false,error:'unauthorized'})
-      if(pathname==='/device/hello'){
-        const d=await readBody(req).catch(()=>({}))
-        const dev=deviceOf(String(d.deviceId||'default').slice(0,64))
-        dev.lastSeen=Date.now()
-        return reply(res,200,{ok:true})
+      return reply(res,200,{ok:true,service:'collab-relay',
+        devices:[...queues.entries()].map(([id,d])=>({id,
+          online:Date.now()-d.lastSeen<40000,lastSeen:d.lastSeen||null}))})
+    if(pathname.startsWith('/internal/')){
+      // 仅服务器内部调用:本机直连、无 Caddy 转发头、独立后台凭据哈希比对。
+      const ra=String(req.socket.remoteAddress||'')
+      const loopback=ra==='127.0.0.1'||ra==='::1'||ra==='::ffff:127.0.0.1'
+      const forwarded=!!(req.headers['x-forwarded-for']||req.headers['x-forwarded-host']||req.headers['forwarded'])
+      if(!loopback||forwarded||!INTERNAL_ADMIN_HASH||!hashEq(req.headers['x-internal-admin-token']||'',INTERNAL_ADMIN_HASH))
+        return reply(res,404,{ok:false,error:'not found'})
+      if(pathname==='/internal/admin/tokens'&&req.method==='GET'){
+        const tokens=Object.entries(state.devices)
+          .map(([id,rec])=>tokenView(id,rec,OWNER_ID))
+          .sort((a,b)=>(b.owner-a.owner)||((a.createdAt||0)-(b.createdAt||0)))
+        return reply(res,200,{ok:true,tokens})
       }
-      // 应用在设置里生成/重置控制令牌后,只把新令牌的哈希同步到这里;
-      // 令牌本体只存在应用本机加密配置里,服务器永远只存哈希。
+      if(pathname==='/internal/admin/tokens'&&req.method==='POST'){
+        const d=await readBody(req).catch(()=>({}))
+        const label=String(d.label||'').trim().slice(0,60)
+        const deviceToken=crypto.randomBytes(32).toString('hex')
+        let id
+        do{id='dev-'+crypto.randomBytes(6).toString('hex')}while(state.devices[id])
+        state.devices[id]=cleanRecord({deviceTokenHash:sha256(deviceToken),
+          mask:maskToken(deviceToken),label,createdAt:Date.now(),control:{}})
+        try{persistState()}catch(e){delete state.devices[id]
+          return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
+        log('internal admin create server token',id)
+        return reply(res,200,{ok:true,
+          token:tokenView(id,state.devices[id],OWNER_ID),deviceToken})
+      }
+      const lm=pathname.match(/^\/internal\/admin\/tokens\/([\w-]+)\/label$/)
+      if(lm&&req.method==='POST'){
+        const rec=state.devices[lm[1]]
+        if(!rec)return reply(res,404,{ok:false,code:'token_not_found',error:'server token not found'})
+        const d=await readBody(req).catch(()=>({}))
+        rec.label=String(d.label||'').trim().slice(0,60)
+        try{persistState()}catch(e){
+          return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
+        return reply(res,200,{ok:true,token:tokenView(lm[1],rec,OWNER_ID)})
+      }
+      const rm=pathname.match(/^\/internal\/admin\/tokens\/([\w-]+)\/revoke$/)
+      if(rm&&req.method==='POST'){
+        const id=rm[1]
+        if(!state.devices[id])
+          return reply(res,404,{ok:false,code:'token_not_found',error:'server token not found'})
+        if(id===OWNER_ID||state.devices[id].owner)
+          return reply(res,400,{ok:false,code:'owner_protected',
+            error:'the admin server token cannot be revoked'})
+        await readBody(req).catch(()=>({}))
+        delete state.devices[id]
+        dropDeviceQueue(id,'server token revoked')
+        try{persistState()}catch(e){
+          return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
+        log('internal admin revoke server token',id)
+        return reply(res,200,{ok:true,revoked:id})
+      }
+      return reply(res,404,{ok:false,error:'not found'})
+    }
+    if(pathname.startsWith('/device/')&&pathname!=='/device/status'){
+      const auth=deviceAuth(req)
+      if(!auth)return reply(res,401,{ok:false,error:'unauthorized'})
+      if(pathname==='/device/hello'){
+        await readBody(req).catch(()=>({}))
+        touchDevice(auth)
+        return reply(res,200,{ok:true,isOwner:auth.isOwner})
+      }
+      // 公开令牌管理接口已关闭:令牌管理只走 tools 管理员后台的内部接口。
+      if(pathname==='/device/admin/tokens'||pathname.startsWith('/device/admin/tokens/'))
+        return reply(res,404,{ok:false,error:'not found'})
+      // 应用在设置里生成/重置浏览器控制令牌后,只把新令牌的哈希同步到这里,
+      // 按令牌所属设备记录存;令牌本体只存在应用本机加密配置里。
       if(pathname==='/device/rotate-token'){
         if(req.method!=='POST')return reply(res,405,{ok:false,error:'method not allowed'})
         const d=await readBody(req)
         const hash=String(d.tokenHash||'').toLowerCase()
         if(!isHash(hash))return reply(res,400,{ok:false,error:'tokenHash must be sha256 hex'})
         if(d.scope==='admin'){
-          tokenState.adminHash=hash
+          auth.record.control.adminHash=hash
         }else if(d.scope==='member'){
           const code=cleanMember(d.member)
           if(!/^[A-Z0-9_-]{1,32}$/.test(code))return reply(res,400,{ok:false,error:'member code invalid'})
-          tokenState.members[code]=hash
+          auth.record.control.members[code]=hash
         }else return reply(res,400,{ok:false,error:'scope must be admin or member'})
-        try{persistTokens()}catch(e){return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
-        log('rotate-token',d.scope,d.scope==='member'?cleanMember(d.member):'')
+        try{persistState()}catch(e){return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
+        touchDevice(auth)
+        log('rotate-token',auth.deviceId,d.scope,d.scope==='member'?cleanMember(d.member):'')
         return reply(res,200,{ok:true,scope:d.scope,member:d.scope==='member'?cleanMember(d.member):undefined})
       }
       if(pathname==='/device/token-scopes'){
-        return reply(res,200,{ok:true,admin:true,members:Object.keys(tokenState.members).sort()})
+        return reply(res,200,{ok:true,isOwner:auth.isOwner,admin:true,
+          members:Object.keys(auth.record.control.members).sort()})
       }
       if(pathname==='/device/result'){
         const d=await readBody(req,16e6) // 截图 dataUrl 可达数 MB
         const p=pending.get(d.id)
+        if(p&&p.deviceId!==auth.deviceId)
+          return reply(res,403,{ok:false,code:'device_mismatch',
+            error:'forbidden: this result belongs to another device'})
         if(p){pending.delete(d.id);clearTimeout(p.timer);p.resolve(d.result??{ok:false,error:'empty result'})}
+        touchDevice(auth)
         return reply(res,200,{ok:true})
       }
       if(pathname==='/device/poll'){
-        // GET /device/poll?device=<id>&wait=<秒>
-        const id=String(url.searchParams.get('device')||'default').slice(0,64)
-        const dev=deviceOf(id)
-        dev.lastSeen=Date.now()
+        // GET /device/poll?wait=<秒>;按服务器令牌识别设备,不需要设备标识
+        const dev=queueOf(auth.deviceId)
+        touchDevice(auth)
         if(dev.queue.length){const item=dev.queue.shift();item.state='dispatched';item.dispatchedAt=Date.now()
           return reply(res,200,{ok:true,command:item})}
         const wait=Math.min(30,Math.max(1,Number(url.searchParams.get('wait'))||25))*1000
@@ -149,7 +306,7 @@ const server=http.createServer(async(req,res)=>{
             resolve(null)
           })
         })
-        dev.lastSeen=Date.now()
+        touchDevice(auth)
         if(res.writableEnded)return
         return reply(res,200,{ok:true,command})
       }
@@ -159,20 +316,32 @@ const server=http.createServer(async(req,res)=>{
       const scope=controlScope(req)
       if(!scope)return reply(res,401,{ok:false,error:'unauthorized'})
       if(pathname==='/device/status'){
-        const id=String(url.searchParams.get('device')||'default').slice(0,64)
-        const dev=devices.get(id)
-        return reply(res,200,{ok:true,device:id,online:!!dev&&Date.now()-dev.lastSeen<40000,lastSeen:dev?.lastSeen||null,queued:dev?dev.queue.length:0,scope})
+        const claimed=url.searchParams.get('device')
+        if(claimed&&claimed!==scope.deviceId)
+          return reply(res,403,{ok:false,code:'device_mismatch',
+            error:'forbidden: this token belongs to another device',scope})
+        const dev=queues.get(scope.deviceId)
+        const rec=state.devices[scope.deviceId]
+        const lastSeen=Math.max(rec?.lastSeen||0,dev?.lastSeen||0)||null
+        return reply(res,200,{ok:true,device:scope.deviceId,
+          online:!!lastSeen&&Date.now()-lastSeen<40000,lastSeen,
+          queued:dev?dev.queue.length:0,scope})
       }
       if(req.method!=='POST')return reply(res,405,{ok:false,error:'method not allowed'})
       const d=await readBody(req)
-      const deviceId=String(d.deviceId||d.device||'default').slice(0,64)
+      // 浏览器控制令牌绑死所属设备:指定其他 deviceId 直接 403,不指定落本设备
+      const claimed=d.deviceId??d.device
+      if(claimed!=null&&String(claimed).trim()!==''&&String(claimed).trim()!==scope.deviceId)
+        return reply(res,403,{ok:false,code:'device_mismatch',
+          error:'forbidden: this token can only operate its own device',scope})
+      const deviceId=scope.deviceId
       const {deviceId:_a,device:_b,...command}=d
       if(!command.action)return reply(res,400,{ok:false,error:'action required'})
       // 成员令牌范围:只能操作自己身份。指定其他 member 直接拒绝;
       // 不指定时自动落到该成员。应用侧还会按解析出的成员编号再验一次。
       if(scope.type==='member'){
         if(command.member!=null&&String(command.member).trim()!==''&&cleanMember(command.member)!==scope.member)
-          return reply(res,403,{ok:false,error:'forbidden: this token can only operate member '+scope.member,scope})
+          return reply(res,403,{ok:false,code:'member_mismatch',error:'forbidden: this token can only operate member '+scope.member,scope})
         command.member=scope.member
       }
       // timeoutMs(操作级)与 timeoutSec(中继级)冲突时提前报错,不让中继先超时、
@@ -182,7 +351,7 @@ const server=http.createServer(async(req,res)=>{
         return reply(res,400,{ok:false,code:'invalid_params',layer:'relay',stage:'validate',retryable:false,
           error:'timeoutMs must be <= timeoutSec*1000-5000 (operation budget below relay budget)',
           expected:{examples:[{action:'state',timeoutMs:45000,timeoutSec:60}]}})
-      const dev=deviceOf(deviceId)
+      const dev=queueOf(deviceId)
       const id=crypto.randomUUID()
       const item={id,command,scope,state:'queued',queuedAt:Date.now()}
       // 超时分层:操作级(应用内,默认45s) < 中继级(默认60s) < 控制端。

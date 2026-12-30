@@ -1,14 +1,15 @@
 'use strict'
 // 控制端示例:经中继操作多AI协作平台内建浏览器。
 // 用法:
-//   RELAY_URL=https://relay.example.com RELAY_TOKEN=<控制令牌> RELAY_DEVICE=default \
+//   RELAY_URL=https://relay.example.com RELAY_TOKEN=<浏览器控制令牌> \
 //     node controller.cjs '{"member":"MAIN","action":"state"}'
 //   node controller.cjs --config relay-controller.json '{"member":"MAIN","action":"tabs"}'
-// 配置文件格式:{"url":"https://...","token":"<控制令牌>","deviceId":"default"}
+// 配置文件格式:{"url":"https://...","token":"<浏览器控制令牌>"}
+// 浏览器控制令牌绑定所属设备,无需填写 deviceId,指令自动落到对应设备。
 const fs=require('node:fs')
 async function main(){
   const args=process.argv.slice(2)
-  let cfg={url:process.env.RELAY_URL,token:process.env.RELAY_TOKEN,deviceId:process.env.RELAY_DEVICE||'default'}
+  let cfg={url:process.env.RELAY_URL,token:process.env.RELAY_TOKEN}
   if(args[0]==='--config'){
     cfg={...cfg,...JSON.parse(fs.readFileSync(args[1],'utf8'))}
     args.splice(0,2)
@@ -22,7 +23,7 @@ async function main(){
     res=await fetch(cfg.url.replace(/\/+$/,'')+'/command',{
       method:'POST',
       headers:{'content-type':'application/json','x-relay-token':cfg.token},
-      body:JSON.stringify({deviceId:cfg.deviceId||'default',...command}),
+      body:JSON.stringify(command),
       signal:AbortSignal.timeout((relaySec+5)*1000)
     })
   }catch(e){

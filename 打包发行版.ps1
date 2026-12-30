@@ -65,7 +65,7 @@ Get-ChildItem -LiteralPath (Join-Path $out 'locales') -File |
 $app = Join-Path $out 'resources\app'
 New-Item -ItemType Directory -Path $app -Force | Out-Null
 $files = @(
-  'workbench.cjs','app-settings.cjs','updater.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
+  'workbench.cjs','app-settings.cjs','app-icon.cjs','updater.cjs','accounts.cjs','quota.cjs','reader.cjs','schedule.cjs',
   'sessions.cjs','alerts.cjs','downloads.cjs','portrait-preload.cjs','menu.cjs','menu-preload.cjs','menu.html','signin.cjs','automation.cjs','automation-cli.cjs','automation-core.cjs','window-policy.cjs','vault.cjs','observe.cjs','preload.cjs',
   'workspace.html','workspace.css','workspace.js','settings.js','browser.html','browser.css','browser.js','browser-preload.cjs','browser-store.cjs','relay-client.cjs','panel.html','panel.js','panel-preload.cjs'
 )

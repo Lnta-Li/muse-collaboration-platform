@@ -2,7 +2,7 @@
  color-scheme:light dark;--paper:#f4f6fa;--sheet:#fff;--bar:#fcfcfc;--text:#191d30;--muted:#626a80;
  --border:#dfe3ee;--hover:#e8ebf3;--tint:#e6f0fd;--accent:#0568dd;--button:#0568dd;--good:#087759;
  --warn:#a34e0b;--track:#eaeef2;
- --shadow:0 2px 4px #101c3205,0 8px 22px #18284406;--radius:20px;--gap:16px;--top:42px
+ --shadow:0 2px 4px #101c3205,0 8px 22px #18284406;--radius:20px;--gap:16px;--top:42px;--single-line-h:38px
 }
 @media(prefers-color-scheme:dark){
  :root{--paper:#101117;--sheet:#1b1d27;--bar:#17171a;--text:#f2f3fa;--muted:#acb4cb;
@@ -200,7 +200,7 @@ input,select{display:block;background:var(--sheet);width:100%;border:1px solid v
 :is(#fields,#settingsPage) input.permToggle:checked{background:var(--button)}
 :is(#fields,#settingsPage) input.permToggle:checked::after{left:22px}
 
-/* 弹窗右上角圆形关闭 + 设置二级入口 + 配置口令 */
+/* 弹窗右上角圆形关闭 + 设置二级入口 + 成员安装配置指令 */
 dialog{overflow:auto}
 .dialogClose{position:sticky;top:0;float:right;margin:-8px -8px 0 12px;width:32px;height:32px;padding:0;border-radius:50%;display:grid;place-items:center;font-size:19px;line-height:1;color:var(--muted);background:var(--paper);z-index:2}
 .dialogClose:hover{color:var(--text);background:var(--tint)}
@@ -245,7 +245,7 @@ dialog::backdrop{background:#15162847;backdrop-filter:blur(8px) saturate(1.4)}
 .group .fieldLabel:first-child{margin-top:10px}
 .group .fieldLabel:last-child{margin-bottom:12px}
 dialog :is(input,select):not([type=checkbox]){
- display:block;width:100%;height:38px;margin-top:6px;padding:0 12px;
+ display:block;width:100%;height:var(--single-line-h);margin-top:6px;padding:0 12px;
  background:var(--sheet);border:1px solid color-mix(in srgb,var(--border) 85%,transparent);
  border-radius:10px;font-size:14px;font-weight:400;transition:border-color .15s ease,box-shadow .15s ease}
 dialog :is(input,select):not([type=checkbox]):focus{
@@ -274,7 +274,7 @@ dialog input::placeholder{color:color-mix(in srgb,var(--muted) 75%,transparent)}
  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 70%,transparent)}
 .actions #ok{background:var(--button);color:#fff;min-width:96px}
 @media(hover:hover) and (pointer:fine){.actions button:hover{filter:brightness(1.05)}}
-#formError{margin:14px 0 0;padding:10px 12px;border-radius:10px;font-size:13px;line-height:1.55;
+#formError{display:flex;align-items:center;min-height:var(--single-line-h);margin:14px 0 0;padding:8px 12px;border-radius:10px;font-size:13px;line-height:1.55;
  color:var(--warn);background:color-mix(in srgb,var(--warn) 10%,transparent)}
 .dialogClose{position:sticky;top:0;float:right;margin:-6px -6px 0 12px;width:32px;height:32px;
  padding:0;border-radius:50%;display:grid;place-items:center;font-size:19px;line-height:1;
@@ -356,9 +356,6 @@ dialog.settingsWide{width:min(880px,95vw)}
 
 #appVersion{position:fixed;left:0;right:0;bottom:6px;text-align:center;font-size:11px;color:var(--muted,#8a8f98);opacity:.75;pointer-events:none;z-index:5;font-variant-numeric:tabular-nums}
 
- opacity:0;transition:opacity .15s ease,background-color .15s ease,color .15s ease}
- background:var(--sheet);border:1px solid var(--accent);border-radius:9px;outline:none;
- box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent)}
 
 /* ===== 系统设置全屏页(Edge 式布局) ===== */
 main:has(#settingsPage:not([hidden])){overflow:hidden}
@@ -405,7 +402,7 @@ main:has(#settingsPage:not([hidden])){overflow:hidden}
  #settingsPage .settingsContent{padding:24px 20px 40px}
 }
 #settingsPage :is(input,select):not([type=checkbox]):not(.settingsSearch){
- display:block;height:38px;margin-top:6px;padding:0 12px;background:var(--sheet);
+ display:block;height:var(--single-line-h);margin-top:6px;padding:0 12px;background:var(--sheet);
  border:1px solid color-mix(in srgb,var(--border) 85%,transparent);border-radius:10px;
  font-size:14px;transition:border-color .15s ease,box-shadow .15s ease}
 #settingsPage .fieldLabel input,#settingsPage .fieldLabel select{width:100%}
@@ -430,13 +427,16 @@ main:has(#settingsPage:not([hidden])){overflow:hidden}
 #settingsPage .settingsBack{margin-top:auto;flex:none}
 .nameLine{align-items:center;min-height:30px}
 .nameLine h2{line-height:1.3;display:flex;align-items:center}
- width:28px;height:28px;min-height:28px;flex:none}
 
-/* ===== V1.7.17:空状态行与正常单行同高、文字垂直居中;通用页下拉加宽 =====
-   vaultRow 高 = 上下 padding 12+12 + 按钮 32 = 56;空状态 small 原为行内元素,
-   只占一行文字高且贴顶。改为 flex 行同高居中。 */
-:is(#fields,#settingsPage) .group .emptyRow{display:flex;align-items:center;min-height:56px;
+/* ===== 单行文字框统一排版:与设置页单行输入框同高(--single-line-h),
+   文字左对齐、垂直居中。空状态/提示行共用这一套;卡片里只有这一行时
+   去掉卡片上下 padding,整框高度正好等于输入框;文字换行时整框随之增高。
+   (旧规则曾被上方残缺片段吞掉从未生效,框偏矮、文字贴顶。) ===== */
+:is(#fields,#settingsPage) .group .emptyRow{display:flex;align-items:center;justify-content:flex-start;
+ min-height:var(--single-line-h);margin:0;padding:8px 0;text-align:left;
  color:var(--muted);font-size:13px;line-height:1.55}
+:is(#fields,#settingsPage) .group:has(>.emptyRow:only-child),
+:is(#fields,#settingsPage) .group:has(>div:only-child>.emptyRow:only-child){padding-top:0;padding-bottom:0}
 #settingsPage .generalSelect{width:190px}
 
 /* 显式主题:data-theme 由主进程设置下发;system 时无属性,走 prefers-color-scheme。 */
@@ -475,3 +475,25 @@ dialog :is(input,select,textarea):not([type=checkbox]){font-weight:400}
 #settingsPage .updateMsg{display:block;margin-top:6px;color:var(--muted);
  font-size:12.5px;line-height:1.55;white-space:normal}
 #settingsPage .updateMsg[hidden]{display:none}
+
+/* 图标选择:三选项预览瓦片,选中蓝圈+右上角对勾;自定义无图时虚线上传位 */
+#settingsPage .iconRow{align-items:flex-start}
+#settingsPage .iconPick{display:flex;align-items:flex-start;gap:10px;flex:none}
+#settingsPage .iconTile{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;
+ width:76px;padding:10px 0 8px;border-radius:14px;background:var(--paper);color:var(--muted);
+ box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 65%,transparent)}
+#settingsPage .iconTile img{width:44px;height:44px;border-radius:11px;display:block}
+#settingsPage .iconTile img[hidden]{display:none}
+#settingsPage .iconTile .iconUploadHint{display:grid;place-items:center;width:44px;height:44px;
+ border-radius:11px;border:1.5px dashed color-mix(in srgb,var(--muted) 55%,transparent);
+ font-size:11px;color:var(--muted)}
+#settingsPage .iconTile .iconUploadHint[hidden]{display:none}
+#settingsPage .iconTileLabel{font-size:12.5px;font-weight:550;line-height:1.3}
+#settingsPage .iconTileCheck{position:absolute;top:6px;right:6px;width:18px;height:18px;
+ border-radius:50%;background:var(--button);color:#fff;font-size:11px;line-height:18px;
+ text-align:center;opacity:0;transform:scale(.6);transition:opacity .15s ease,transform .15s var(--ease-out)}
+#settingsPage .iconTile.selected{color:var(--text);
+ box-shadow:inset 0 0 0 2px var(--button)}
+#settingsPage .iconTile.selected .iconTileCheck{opacity:1;transform:scale(1)}
+#settingsPage .iconReplace{align-self:center;min-height:32px;padding:0 12px;font-size:13px}
+#settingsPage .iconReplace[hidden]{display:none}
