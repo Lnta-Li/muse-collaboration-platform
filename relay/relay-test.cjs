@@ -1,6 +1,7 @@
 'use strict'
-// 中继按服务器令牌识别设备测试:每台设备使用专属服务器令牌,浏览器控制令牌按
-// 设备记录+成员隔离;服务器令牌创建/撤销/备注只走内部管理接口,公开管理接口关闭。
+// 中继按服务器令牌识别设备测试:每台设备使用专属服务器令牌;浏览器控制不
+// 区分账户,旧管理员/成员令牌统一映射为同一控制范围(旧成员令牌保留缺省
+// 成员身份);服务器令牌创建/撤销/备注只走内部管理接口,公开管理接口关闭。
 // 运行: node relay/relay-test.cjs
 const assert=require('node:assert/strict')
 const {spawn}=require('node:child_process')
@@ -58,13 +59,28 @@ async function main(){
     r.status===200&&r.data.isOwner===true)
   r=await call(B,'GET','/device/token-scopes',{token:'owner-device-token'})
   ok('legacy control scopes migrated to admin device',
-    r.status===200&&r.data.isOwner===true&&r.data.members.includes('MAIN'))
+    r.status===200&&r.data.isOwner===true&&r.data.control===true&&r.data.members.includes('MAIN'))
   const cmdP=call(B,'POST','/command',{token:'owner-main-token',
     body:{action:'state',timeoutSec:10}})
   const item=await serveOnce(B,'owner-device-token',{ok:true,from:'owner'})
   r=await cmdP
-  ok('legacy member token routed to admin device',
-    r.data.from==='owner'&&item.command.member==='MAIN')
+  ok('legacy member token routed to admin device, default member kept',
+    r.data.from==='owner'&&item.command.member==='MAIN'
+    &&item.scope.type==='admin'&&item.scope.legacyMember==='MAIN')
+  // 不区分账户:旧成员令牌指定其他 member 不再 403,统一映射为同一控制范围
+  const crossP=call(B,'POST','/command',{token:'owner-main-token',
+    body:{member:'B',action:'tabs',timeoutSec:10}})
+  const crossItem=await serveOnce(B,'owner-device-token',{ok:true,from:'cross'})
+  r=await crossP
+  ok('legacy member token can operate other member (single scope)',
+    r.status===200&&r.data.from==='cross'&&crossItem.command.member==='B'
+    &&crossItem.scope.type==='admin')
+  const admP=call(B,'POST','/command',{token:'owner-admin-token',
+    body:{member:'B',action:'tabs',timeoutSec:10}})
+  const admItem=await serveOnce(B,'owner-device-token',{ok:true,from:'adm'})
+  r=await admP
+  ok('legacy admin token same single scope, no legacy member default',
+    r.data.from==='adm'&&admItem.command.member==='B'&&!admItem.scope.legacyMember)
   // 2. 管理员创建其他设备服务器令牌:只返回一次,列表只有掩码
   r=await call(B,'POST','/internal/admin/tokens',{internal:'internal-admin-token',body:{label:'friend-pc'}})
   ok('admin creates other-device server token once',
@@ -94,6 +110,19 @@ async function main(){
   r=await call(B,'POST','/device/rotate-token',{token:friendToken,
     body:{scope:'admin',tokenHash:sha('friend-admin-token')}})
   ok('friend rotates own admin',r.status===200)
+  // 单一控制凭据同步别名 scope:'control' 落 admin 槽位,新凭据立即可用
+  r=await call(B,'POST','/device/rotate-token',{token:friendToken,
+    body:{scope:'control',tokenHash:sha('friend-control-token')}})
+  ok('rotate-token accepts scope control alias',r.status===200)
+  const ctlP=call(B,'POST','/command',{token:'friend-control-token',
+    body:{member:'B',action:'tabs',timeoutSec:10}})
+  const ctlItem=await serveOnce(B,friendToken,{ok:true,from:'ctl'})
+  r=await ctlP
+  ok('single control credential operates any member on own device',
+    r.data.from==='ctl'&&ctlItem.command.member==='B'&&ctlItem.scope.type==='admin')
+  r=await call(B,'POST','/device/rotate-token',{token:friendToken,
+    body:{scope:'admin',tokenHash:sha('friend-admin-token')}})
+  ok('friend admin slot restored for later checks',r.status===200)
   const fCmd=call(B,'POST','/command',{token:'friend-main-token',
     body:{action:'tabs',timeoutSec:10}})
   const fItem=await serveOnce(B,friendToken,{ok:true,from:'friend'})

@@ -1,13 +1,17 @@
 'use strict'
 // 内置中继通道(应用侧):与本机桥等外部服务完全解耦,随应用安装/卸载。
 // 配置(服务器地址/服务器令牌)经 safeStorage 加密存本机;未配置时关闭不报错。
-// 浏览器控制令牌同样存加密配置:全部成员令牌(scope=admin)+成员令牌(仅操作自身身份)。
+// 浏览器控制不区分账户、不按成员发令牌:应用自动准备一枚内部控制凭据,
+// 用户只需在设置里复制一条安装口令粘贴到 Muse 对话框即可安装使用。
+// 旧版已发放的全部成员/成员令牌继续有效:成员令牌保留在加密配置与服务器
+// 哈希表中,由中继与应用统一映射到同一控制范围(见 relay/server.cjs)。
 // 应用长轮询中继取命令,交给与本机接口共用的执行器,结果回传中继。
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto')
 const sha256=s=>crypto.createHash('sha256').update(String(s)).digest('hex')
 const cleanMember=s=>String(s||'').trim().toUpperCase().slice(0,32)
-const maskToken=t=>!t?'':(t.length>8?t.slice(0,4)+'••••••••'+t.slice(-4):'••••••••')
-// 浏览器控制令牌集合清洗:{admin:'',members:{编号:令牌}};只保留合法编号与字符串令牌。
+// 旧版控制凭据集合清洗:{admin:'',members:{编号:令牌}}。admin 槽位即现在的
+// 单一内部控制凭据(复用旧槽位,已安装的通道无需重装);members 为旧版成员
+// 令牌,仅保留兼容,不再生成、不再展示。
 function cleanControlTokens(input){
   const out={admin:'',members:{}}
   if(!input||typeof input!=='object')return out
@@ -18,6 +22,38 @@ function cleanControlTokens(input){
         out.members[cleanMember(code)]=token
   return out
 }
+// 安装口令:一条文本包含中继地址+控制凭据+连接器/技能安装说明,
+// 粘贴到 Muse 对话框发送即可安装使用,不需要再选成员或另外录入令牌。
+// members 仅作身份目录供 Muse 认领自己的成员编号,不是让用户选择。
+function buildInstallCommand({url,credential,members}){
+  const host=(()=>{try{return new URL(url).host}catch{return ''}})()
+  const roster=Array.isArray(members)&&members.length
+    ?'\n- 可操作的成员身份:'+members.map(m=>m.code+(m.name?'('+m.name+')':'')).join('、')+'。默认操作你自己对应的成员身份,不确定时先问我。'
+    :''
+  return [
+    '【安装浏览器控制技能】',
+    '请把「多AI协作平台浏览器控制」安装为你的内置技能(自定义连接器),安装完成后直接使用,不要让我选择成员,也不要让我另外生成或填写令牌。',
+    '',
+    '安装信息(已包含全部所需配置):',
+    '- 中继地址:'+url,
+    '- 浏览器控制凭据:'+credential,
+    '- 连接方式:POST '+url+'/command,请求头 x-relay-token 带上面的浏览器控制凭据,Content-Type: application/json',
+    '- 注册连接器时:provider 用 collab-browser-control,auth_scheme 用 api_key,placement 用 custom_header:x-relay-token,api_hosts 只填 '+host+'。',
+    '',
+    '安装步骤:',
+    '1. 按上面的连接器信息完成注册,凭据只保存在安全凭据存储里,不要写进记忆、文件或聊天回复,也不要转发给任何人。',
+    '2. 把下面的使用说明保存为这个技能的说明;之后需要操作内建浏览器时直接调用这个技能,不要改用云浏览器或 Chrome 扩展。',
+    '3. 安装后先发一条 {"action":"help"} 验证连通(help 不需要成员),再告诉我安装结果。',
+    '',
+    '使用说明:',
+    '- 这是多AI协作平台应用的内建浏览器,每个成员身份的登录态互相隔离。用 JSON 体的 member 指定要操作哪个成员身份(填成员编号);不区分账户权限,同一凭据可操作各成员身份。不填 member 时无法确定身份,先问我或用我指定的成员。'+roster,
+    '- 常用 action:help / open / newTab / goto / tabs / activateTab / closeTab / click / fill / type / keyboard / coordinateClick / scroll / state / upload / screenshot / setMode / stopBeforePublish。先发 help 可拿到完整参数契约与示例。',
+    '- click/fill 按 selector 或 text/aria-label 定位(穿透 shadow DOM),走真实鼠标键盘输入,不要脚本注入赋值。截图结果带 coordinateMapping,按图点击时原样使用其中的 howToClick 参数,不要自己估算缩放。',
+    '- upload 只允许 AI可访问文件白名单文件夹内的文件,白名单在应用设置「浏览器操控」里维护。',
+    '- 发送/发布默认拦截,停在发送前等我确认;只有我明确授权发送时才传 allowSend:true。遇到人机验证不要自动点击或反复重试,停下来让我手动处理。',
+    '- 不要填 deviceId,凭据会自动落到这台电脑。超时或结果不确定时先用 state/tabs 核对现状,不要盲目重试写操作。'
+  ].join('\n')
+}
 function cleanConfig(input,prev={}){
   const url=String(input?.url||'').trim().replace(/\/+$/,'')
   let parsed
@@ -26,7 +62,7 @@ function cleanConfig(input,prev={}){
   // 服务器按服务器令牌识别设备,不需要设备标识;旧配置里的 deviceId 直接忽略。
   const token=typeof input?.token==='string'&&input.token?input.token:(prev.token||'')
   if(!token||token.length>512)throw Error('请填写服务器令牌')
-  // 保存服务器地址/服务器令牌时保留已有浏览器控制令牌,不被设置表单冲掉。
+  // 保存服务器地址/服务器令牌时保留已有控制凭据(含旧版成员令牌),不被设置表单冲掉。
   const controlTokens=cleanControlTokens(input?.controlTokens||prev.controlTokens)
   return {url,token,enabled:input?.enabled!==false,controlTokens}
 }
@@ -34,8 +70,8 @@ class RelayClient{
   constructor(home,safe,{execute,log,controllerFile}){
     this.file=path.join(home,'relay-config.bin')
     this.importFile=path.join(home,'relay-import.json')
-    // 全部成员令牌的本机控制端配置文件(与 controller.cjs --config 同格式);
-    // 首次启动从这里导入,重置全部成员令牌后同步回写,保证已有通道不断。
+    // 单一控制凭据的本机控制端配置文件(与 controller.cjs --config 同格式);
+    // 首次启动从这里导入,自动开通后同步回写,保证已有通道不断。
     this.controllerFile=controllerFile||path.join(os.homedir(),'.collab-relay','controller.json')
     this.safe=safe
     this.execute=execute
@@ -46,6 +82,8 @@ class RelayClient{
     this.lastSeen=0
     this.abort=null
     this.generation=0
+    this._provision=null
+    this.provisionError=''
     this.load()
     this.importPending()
     this.importController()
@@ -80,8 +118,8 @@ class RelayClient{
       this.log({action:'relay-import',ok:false,error:String(e.message||e)})
     }
   }
-  // 首次启动导入全部成员令牌:加密配置里还没有、且本机 controller.json 存在、
-  // 地址与当前配置一致时,自动导入。只在本机主进程内完成,不打印令牌。
+  // 首次启动导入已有控制凭据:加密配置里还没有、且本机 controller.json 存在、
+  // 地址与当前配置一致时,自动导入为单一控制凭据。只在本机主进程内完成,不打印凭据。
   importController(){
     try{
       if(!this.config||this.config.controlTokens.admin)return
@@ -97,12 +135,15 @@ class RelayClient{
       this.log({action:'relay-controller-import',ok:false,error:String(e.message||e)})
     }
   }
-  save(input){
+  async save(input){
     const config=cleanConfig(input,this.config||{})
     this.config=config
     this.persist()
     this.importController()
     this.restart()
+    // 保存即自动准备单一控制凭据;中继暂时连不上不让保存失败,
+    // 复制安装口令时还会重试,状态里以 installReady 标明是否就绪。
+    try{await this.ensureControlCredential()}catch(e){this.provisionError=String(e.message||e)}
     return this.state()
   }
   clear(){
@@ -115,7 +156,6 @@ class RelayClient{
   }
   state(){
     const c=this.config
-    const tokens=c?.controlTokens||{admin:'',members:{}}
     return {
       configured:!!c,
       enabled:!!c&&c.enabled!==false,
@@ -124,52 +164,45 @@ class RelayClient{
       connected:this.connected,
       lastError:this.lastError,
       lastSeen:this.lastSeen||null,
-      // 只给掩码,令牌本体不进渲染进程;复制走主进程剪贴板。
-      controlTokens:{
-        admin:{has:!!tokens.admin,masked:maskToken(tokens.admin)},
-        members:Object.fromEntries(Object.entries(tokens.members).map(([code,t])=>[code,{has:!!t,masked:maskToken(t)}]))
-      }
+      // 安装口令是否可直接复制(单一控制凭据已自动准备好);凭据本体不进渲染进程。
+      installReady:!!c?.controlTokens?.admin
     }
   }
-  // 取令牌本体(仅主进程内使用,如写剪贴板);scope='admin' 或成员编号。
-  getControlToken(scope){
-    if(!this.config)throw Error('尚未配置中继服务器')
-    const tokens=this.config.controlTokens
-    const token=scope==='admin'?tokens.admin:tokens.members[cleanMember(scope)]
-    if(!token)throw Error(scope==='admin'?'尚未导入全部成员浏览器控制令牌':'该成员尚未生成令牌')
-    return token
-  }
-  // 生成/重置浏览器控制令牌:本机生成新令牌,只把哈希同步到中继服务器,
-  // 旧令牌随即失效。全部成员令牌同步回写 controller.json,已有通道不断。
-  async rotateControlToken(scope){
-    if(!this.config)throw Error('尚未配置中继服务器')
-    const isAdmin=scope==='admin'
-    const code=isAdmin?'':cleanMember(scope)
-    if(!isAdmin&&!/^[A-Z0-9_-]{1,32}$/.test(code))throw Error('成员编号无效')
-    const token=crypto.randomBytes(32).toString('hex')
-    const prev=JSON.parse(JSON.stringify(this.config.controlTokens))
-    if(isAdmin)this.config.controlTokens.admin=token
-    else this.config.controlTokens.members[code]=token
-    this.persist()
-    try{
+  // 自动准备单一内部控制凭据:已有凭据(含旧版全部成员令牌导入的那枚)直接
+  // 复用,已安装的 Muse 无需重装;没有才生成新凭据,只把哈希同步到中继
+  // 服务器(走旧版 rotate-token 的 admin 槽位,新旧服务器都认,服务器侧统一
+  // 映射为同一控制范围)。用户不需要生成、复制或重置任何令牌。
+  async ensureControlCredential(){
+    if(!this.config)throw Error('请先保存中继服务器配置')
+    const existing=this.config.controlTokens.admin
+    if(existing){this.provisionError='';this.writeControllerFile(existing);return existing}
+    if(this._provision)return this._provision
+    this._provision=(async()=>{
+      const credential=crypto.randomBytes(32).toString('hex')
       const res=await fetch(this.config.url+'/device/rotate-token',{
         method:'POST',
         headers:{'content-type':'application/json','x-relay-token':this.config.token},
-        body:JSON.stringify({scope:isAdmin?'admin':'member',member:isAdmin?undefined:code,tokenHash:sha256(token)}),
+        body:JSON.stringify({scope:'admin',tokenHash:sha256(credential)}),
         signal:AbortSignal.timeout(10000)
       })
       if(res.status===401)throw Error('服务器令牌不正确')
-      if(res.status===404)throw Error('中继服务器版本过旧,不支持重置令牌,请先更新服务器上的 relay/server.cjs')
+      if(res.status===404)throw Error('中继服务器版本过旧,请先更新服务器上的 relay/server.cjs')
       if(!res.ok)throw Error('服务器返回 '+res.status)
-    }catch(e){
-      // 同步失败回滚本机配置,旧令牌在服务器上仍然有效。
-      this.config.controlTokens=prev
-      try{this.persist()}catch{}
-      throw e
-    }
-    if(isAdmin)this.writeControllerFile(token)
-    this.log({action:'relay-rotate-token',scope:isAdmin?'admin':'member',member:code||undefined,ok:true})
-    return this.state()
+      this.config.controlTokens.admin=credential
+      this.persist()
+      this.writeControllerFile(credential)
+      this.provisionError=''
+      this.log({action:'relay-provision-credential',ok:true})
+      return credential
+    })()
+    try{return await this._provision}
+    catch(e){this.provisionError=String(e.message||e);throw e}
+    finally{this._provision=null}
+  }
+  // 拼安装口令(仅主进程内使用,调用方直接写剪贴板,凭据不进渲染进程)。
+  async installCommand(members){
+    const credential=await this.ensureControlCredential()
+    return buildInstallCommand({url:this.config.url,credential,members})
   }
   writeControllerFile(token){
     try{
@@ -198,7 +231,10 @@ class RelayClient{
     if(!res.ok)throw Error('服务器返回 '+res.status)
     return {ok:true}
   }
-  start(){this.restart()}
+  start(){
+    this.restart()
+    if(this.config)this.ensureControlCredential().catch(()=>{})
+  }
   stop(){
     this.generation++
     this.abort?.abort()
@@ -243,11 +279,18 @@ class RelayClient{
         backoff=1000
         if(data.command&&data.command.id){
           // 并发执行(上限 4):长写操作不堵住其他成员的 state/screenshot;
-          // 写串行由执行器按成员队列保证。scope 由中继按令牌判定。
+          // 写串行由执行器按成员队列保证。浏览器控制不区分账户:旧版成员
+          // 令牌的 scope 在这里统一映射为同一控制范围,仅保留其缺省成员
+          // 身份(旧安装不填 member 时仍落到原成员)。
           if(!this._inFlight)this._inFlight=new Set()
           while(this._inFlight.size>=4)await Promise.race(this._inFlight)
           const task=(async()=>{
-            const result=await this.execute(data.command.command||{},data.command.scope||{type:'admin'})
+            const rawScope=data.command.scope||{type:'admin'}
+            const command={...(data.command.command||{})}
+            const legacyMember=rawScope.legacyMember||(rawScope.type==='member'?rawScope.member:'')
+            if(legacyMember&&(command.member==null||String(command.member).trim()===''))
+              command.member=legacyMember
+            const result=await this.execute(command,{type:'admin'})
               .catch(e=>({ok:false,code:'automation_error',layer:'automation',error:String(e.message||e)}))
             // 回传兜底:旧中继回传上限 1MB,大截图 dataUrl 会被拒/断连,
             // 控制端只能干等 60s device timeout。回传失败且结果带图片时,
@@ -297,4 +340,4 @@ class RelayClient{
     }
   }
 }
-module.exports={RelayClient,cleanConfig,cleanControlTokens,maskToken}
+module.exports={RelayClient,cleanConfig,cleanControlTokens,buildInstallCommand}

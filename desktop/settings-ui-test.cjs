@@ -2,9 +2,10 @@
 // 系统设置全屏页隔离验证:左分类导航/各分类/口令复制/返回协作中心/无备注名/无已移除与账号设置
 const {_electron}=(()=>{try{return require('playwright')}catch{return require('playwright-core')}})()
 const path=require('node:path'),fs=require('node:fs'),assert=require('node:assert/strict')
+const {spawn}=require('node:child_process')
 const home=fs.mkdtempSync(path.join(__dirname,'tmp-settings-ui-'))
 fs.writeFileSync(path.join(home,'.isolated-test'),'')
-const shotDir=path.join(__dirname,'验收','2026-12-29-系统设置全屏页');fs.mkdirSync(shotDir,{recursive:true})
+const shotDir=path.join(__dirname,'验收','2026-12-30-浏览器控制简化');fs.mkdirSync(shotDir,{recursive:true})
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function main(){
   const electron=await _electron.launch({executablePath:path.join(__dirname,'node_modules/electron/dist/electron.exe'),
@@ -32,6 +33,24 @@ async function main(){
   assert.deepEqual(rows,['通用','成员账号','下载','浏览器操控','隐私与权限','快捷键','关于'])
   await p.getByRole('button',{name:'通用'}).click();await sleep(800)
   await p.screenshot({path:path.join(shotDir,'01-通用.png')})
+  const iconGeo=await p.evaluate(()=>{
+    const tiles=[...document.querySelectorAll('#settingsPage .iconTile')]
+    const custom=tiles.find(t=>t.getAttribute('aria-label')==='自定义')
+    const hint=custom&&custom.querySelector('.iconUploadHint')
+    const label=custom&&custom.querySelector('.iconTileLabel')
+    const hr=hint&&hint.getBoundingClientRect(),cr=custom&&custom.getBoundingClientRect()
+    return {tiles:tiles.map(t=>t.getAttribute('aria-label')),
+      hintText:hint&&hint.textContent,labelText:label&&label.textContent,
+      hintFont:hint&&getComputedStyle(hint).fontSize,
+      centerDeltaX:hr&&cr?Math.abs((hr.left+hr.right)/2-(cr.left+cr.right)/2):null,
+      pageText:document.querySelector('#settingsPage').textContent}})
+  assert.deepEqual(iconGeo.tiles,['黑色','白色','自定义'],'icon tiles')
+  assert.equal(iconGeo.hintText,'+','custom tile dashed box shows +')
+  assert.equal(iconGeo.labelText,'自定义','custom label kept below')
+  assert(!iconGeo.pageText.includes('上传图片'),'no upload text in custom tile')
+  assert(iconGeo.centerDeltaX<1,'+ centered in tile: '+JSON.stringify(iconGeo))
+  console.log('PASS custom icon tile + centered',JSON.stringify({...iconGeo,pageText:undefined}))
+  await p.screenshot({path:path.join(shotDir,'07-外观-图标选择.png')})
   // 通用 V1.7.17:无成员卡片尺寸/快捷方式,有外观主题/关闭按钮动作/开机自启动
   const generalText=await p.evaluate(()=>document.querySelector('#settingsPage').textContent)
   assert(!generalText.includes('成员卡片尺寸')&&!generalText.includes('快捷方式'),'general old items removed')
@@ -102,19 +121,25 @@ async function main(){
   await p.getByRole('button',{name:'隐私与权限'}).click();await sleep(600)
   assert(await p.evaluate(()=>document.querySelector('#settingsPage').textContent.includes('麦克风')))
   await p.screenshot({path:path.join(shotDir,'04-隐私权限.png')})
-  // 浏览器操控 + 口令复制
+  // 浏览器操控:五板块顺序固定,浏览器控制只有一条安装口令
   await p.getByRole('button',{name:'浏览器操控'}).click();await sleep(800)
   const relayText=await p.evaluate(()=>document.querySelector('#settingsPage').textContent)
-  assert(relayText.includes('文件白名单')&&relayText.includes('对所有成员生效'),'global whitelist in browser control')
+  assert(relayText.includes('AI可访问文件白名单')&&relayText.includes('对所有成员生效'),'global whitelist in browser control')
   assert(relayText.includes('尚未添加文件夹'),'whitelist empty note')
   console.log('PASS global whitelist UI in browser control')
-  // V1.7.34:删设备名称/ID 字段,只填地址+服务器令牌;三板块标题可区分
-  assert(!relayText.includes('设备名称/ID')&&!relayText.includes('设备标识'),
-    'no device id field')
-  assert(relayText.includes('服务器地址')&&relayText.includes('服务器令牌')&&!relayText.includes('服务器令牌管理')&&!relayText.includes('创建新令牌')&&relayText.includes('浏览器控制令牌')&&relayText.includes('成员安装配置指令')&&!relayText.includes('主人')&&!relayText.includes('朋友'),
-    'address + server token fields, three section titles')
-  console.log('PASS server-token-only relay config')
-  // 白名单空框与服务器地址输入框同高、文字居中(服务器令牌管理已从桌面端删除)
+  const groupTitles=await p.evaluate(()=>[...document.querySelectorAll('#settingsPage .groupTitle')].map(e=>e.textContent.trim()))
+  assert.deepEqual(groupTitles,['连接状态','中继服务器配置','浏览器控制','AI可访问文件白名单','悬浮小窗'],
+    'relay settings order: '+JSON.stringify(groupTitles))
+  assert.equal(await p.locator('#settingsPage .installRow').count(),1,'single install row')
+  assert.equal(await p.getByRole('button',{name:'复制安装口令'}).count(),1,'single copy install command button')
+  assert(relayText.includes('浏览器控制技能安装'),'install row label')
+  for(const t of ['浏览器控制令牌','成员安装配置指令','声音与悬浮小窗','标签静音','服务器令牌管理','创建新令牌','设备名称/ID','设备标识','主人','朋友'])
+    assert(!relayText.includes(t),'relay panel must not contain: '+t)
+  assert(relayText.includes('服务器地址')&&relayText.includes('服务器令牌'),'address + server token fields')
+  const fieldLabels=await p.evaluate(()=>[...document.querySelectorAll('#settingsPage label')].map(e=>e.textContent.trim()))
+  assert(!fieldLabels.some(t=>t.startsWith('选择成员')),'no member selector field: '+JSON.stringify(fieldLabels))
+  console.log('PASS browser-control simplification: order + single install row, no member/token UI')
+  // 白名单空框与服务器地址输入框同高、文字居中
   const boxGeo=await p.evaluate(()=>{const input=[...document.querySelectorAll('#settingsPage input')].find(e=>e.placeholder.includes('relay.example'))
     const geo=t=>{const el=[...document.querySelectorAll('.emptyRow')].find(e=>e.textContent.includes(t));if(!el)return null
       const range=document.createRange();range.selectNodeContents(el)
@@ -127,13 +152,92 @@ async function main(){
       k+' box same height as input: '+JSON.stringify(boxGeo))
     assert(boxGeo[k].centerDelta<1.5,k+' box text vertically centered: '+JSON.stringify(boxGeo))}
   console.log('PASS single-line boxes unified height',JSON.stringify(boxGeo))
-  const copyBtn=p.getByRole('button',{name:'复制成员安装配置指令'})
-  await copyBtn.scrollIntoViewIfNeeded()
-  await p.screenshot({path:path.join(shotDir,'05-浏览器操控口令.png')})
-  await copyBtn.click();await sleep(500)
-  const feedback=await p.evaluate(()=>({btn:document.querySelector('.copyPhrase').textContent,notice:document.querySelector('#notice').textContent}))
-  console.log('COPY',JSON.stringify(feedback))
-  assert(feedback.btn.includes('已复制')||feedback.notice.includes('已复制'),'copy feedback')
+  // 未配置时点复制:底部 toast 提示先保存中继服务器配置,不复制空口令
+  await p.getByRole('button',{name:'复制安装口令'}).click();await sleep(600)
+  let toast=await p.evaluate(()=>{const el=document.querySelector('#notice');const r=el.getBoundingClientRect()
+    return {text:el.textContent,top:r.top,bottom:r.bottom,innerH:innerHeight,pos:getComputedStyle(el).position}})
+  assert(toast.text.includes('请先保存中继服务器配置'),'unconfigured copy toast: '+JSON.stringify(toast))
+  assert(toast.pos==='fixed'&&toast.bottom>toast.innerH-90&&toast.top>toast.innerH/2,
+    'toast pinned to bottom: '+JSON.stringify(toast))
+  console.log('PASS unconfigured copy bottom toast',JSON.stringify(toast))
+  // 起假中继(隔离端口+隔离令牌文件),保存配置后凭据自动准备,复制口令成功
+  const relayChild=spawn(process.execPath,[path.join(__dirname,'..','relay','server.cjs')],{
+    env:{...process.env,RELAY_HOST:'127.0.0.1',RELAY_PORT:'0',
+      RELAY_DEVICE_TOKEN:'dev-test-token',RELAY_CONTROLLER_TOKEN:'ctl-test-token',
+      RELAY_TOKENS_FILE:path.join(home,'relay-tokens.json')},
+    stdio:['ignore','pipe','pipe']})
+  let relayBuf=''
+  const relayPort=await new Promise((resolve,reject)=>{
+    relayChild.stdout.on('data',d=>{relayBuf+=d;const m=relayBuf.match(/127\.0\.0\.1:(\d+)/);if(m)resolve(Number(m[1]))})
+    relayChild.on('exit',()=>reject(Error('fake relay exited: '+relayBuf)))
+    setTimeout(()=>reject(Error('fake relay start timeout')),8000)})
+  const relayUrl='http://127.0.0.1:'+relayPort
+  await p.locator('label',{hasText:'服务器地址'}).locator('input').fill(relayUrl)
+  await p.locator('label',{hasText:'服务器令牌'}).locator('input').fill('dev-test-token')
+  await p.getByRole('button',{name:'保存并连接'}).click();await sleep(1500)
+  const relayState=await p.evaluate(async()=>desk.command({op:'relayState'}))
+  console.log('RELAY_STATE',JSON.stringify(relayState))
+  assert(relayState.configured&&relayState.connected&&relayState.installReady,
+    'configured+connected+credential auto-provisioned: '+JSON.stringify(relayState))
+  assert(!('controlTokens' in relayState),'no token data reaches renderer')
+  // 全板块截图:拉高视口尽量一屏看全五板块顺序
+  await p.setViewportSize({width:1440,height:1900});await sleep(600)
+  await p.evaluate(()=>{document.querySelector('.settingsContent').scrollTop=0});await sleep(300)
+  await p.screenshot({path:path.join(shotDir,'05-浏览器操控-五板块.png')})
+  const titleRects=await p.evaluate(()=>[...document.querySelectorAll('#settingsPage .groupTitle')]
+    .map(e=>{const r=e.getBoundingClientRect();return {t:e.textContent.trim(),top:Math.round(r.top),bottom:Math.round(r.bottom)}}))
+  console.log('GROUP_RECTS',JSON.stringify(titleRects))
+  // 复制安装口令:底部 toast 提示去 Muse 对话框粘贴
+  const copyBtn=p.getByRole('button',{name:'复制安装口令'})
+  await copyBtn.scrollIntoViewIfNeeded();await sleep(300)
+  await copyBtn.click();await sleep(700)
+  toast=await p.evaluate(()=>{const el=document.querySelector('#notice');const r=el.getBoundingClientRect()
+    return {text:el.textContent,top:r.top,bottom:r.bottom,innerH:innerHeight,pos:getComputedStyle(el).position}})
+  console.log('COPY_TOAST',JSON.stringify(toast))
+  assert(toast.text.includes('安装口令已复制')&&toast.text.includes('Muse 对话框粘贴'),
+    'copy success toast: '+JSON.stringify(toast))
+  assert(toast.pos==='fixed'&&toast.bottom>toast.innerH-90&&toast.top>toast.innerH/2,
+    'copy toast pinned to bottom: '+JSON.stringify(toast))
+  await p.screenshot({path:path.join(shotDir,'06-复制安装口令-底部提示.png')})
+  // 验收:剪贴板口令内容完整(中继地址+凭据+安装说明),且凭据能实际控制内建浏览器
+  const clip=await electron.evaluate(({clipboard})=>clipboard.readText())
+  const cred=(clip.match(/浏览器控制凭据:([0-9a-f]{64})/)||[])[1]
+  assert.ok(cred,'install command carries credential')
+  for(const t of [relayUrl,'x-relay-token','collab-browser-control','custom_header:x-relay-token',
+    '{"action":"help"}','allowSend:true','AI可访问文件白名单','MAIN'])
+    assert.ok(clip.includes(t),'install command contains: '+t)
+  console.log('PASS install command complete (relay url + credential + setup), length='+clip.length)
+  const http=require('node:http')
+  const pageSrv=http.createServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'})
+    res.end('<html><body><h1>验收页</h1><button onclick="document.body.innerHTML=\'<h1>已点击验收</h1>\'">点我验收</button></body></html>')})
+  await new Promise(r=>pageSrv.listen(0,'127.0.0.1',r))
+  const pageUrl='http://127.0.0.1:'+pageSrv.address().port+'/'
+  const relayCmd=async command=>{
+    const res=await fetch(relayUrl+'/command',{method:'POST',
+      headers:{'content-type':'application/json','x-relay-token':cred},
+      body:JSON.stringify({timeoutSec:30,...command})})
+    assert.equal(res.status,200,'relay command http '+command.action)
+    return res.json()
+  }
+  try{
+    const help=await relayCmd({action:'help'})
+    assert.equal(help.ok,true,'help via install credential')
+    const opened=await relayCmd({member:'MAIN',action:'open',url:pageUrl})
+    assert.equal(opened.ok,true,'open via relay: '+JSON.stringify(opened).slice(0,300))
+    assert.ok(opened.tabId,'open returns tabId')
+    await sleep(1200)
+    const st1=await relayCmd({member:'MAIN',tabId:opened.tabId,action:'state'})
+    assert.equal(st1.ok,true,'state via relay')
+    assert.match(JSON.stringify(st1),/验收页|点我验收/,'state sees acceptance page')
+    const clicked=await relayCmd({member:'MAIN',tabId:opened.tabId,action:'click',text:'点我验收'})
+    assert.equal(clicked.ok,true,'click via relay: '+JSON.stringify(clicked).slice(0,300))
+    await sleep(800)
+    const st2=await relayCmd({member:'MAIN',tabId:opened.tabId,action:'state'})
+    assert.match(JSON.stringify(st2),/已点击验收/,'click took effect on page')
+    console.log('PASS install credential controls built-in browser: help/open/state/click/state')
+  }finally{pageSrv.close()}
+  relayChild.kill()
+  await p.setViewportSize({width:1280,height:900});await sleep(400)
   // 返回协作中心
   await p.getByRole('button',{name:'返回协作中心'}).click();await sleep(400)
   assert.equal(await p.evaluate(()=>document.querySelector('#settingsPage').hidden),true,'back to center')

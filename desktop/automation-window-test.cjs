@@ -1214,7 +1214,11 @@ async function lazyExecutorTests(){
  assert.deepEqual(ai.shortcutDirs({LAB_ICON_SHORTCUT_DIRS:'D:\\a;D:\\b'}),['D:\\a','D:\\b'])
  // 设置 UI 与主进程接线
  const settings=fs2.readFileSync(path2.join(__dirname,'settings.js'),'utf8')
- for(const t of ['图标选择','黑色','白色','自定义','上传图片','appIconCustom','assets/icon-white.png'])
+ for(const t of ['图标选择','黑色','白色','自定义','iconUploadHint','appIconCustom','assets/icon-white.png'])
+   assert.ok(settings.includes(t),'icon UI has '+t)
+ assert.ok(settings.includes("node(tile,'span','+','iconUploadHint')"),'custom tile shows centered +')
+ assert.ok(!settings.includes('上传图片'),'custom tile no upload text')
+ for(const t of [])
    assert.ok(settings.includes(t),'icon UI has '+t)
  const wb=fs2.readFileSync(path2.join(__dirname,'workbench.cjs'),'utf8')
  for(const t of ['applyAppIcon','setIcon','tray.setImage','writeShortcutLink','ie4uinit','appIconCustom'])
@@ -1654,8 +1658,10 @@ async function updateJobTests(){
  const relayPart34=settings.slice(settings.indexOf('async function relayPanel'),settings.indexOf('async function permissionsPanel'))
  assert.ok(!settings.includes('设备名称/ID')&&!settings.includes('设备标识'),
    'no device id field')
- for(const t of ['中继服务器','服务器地址','服务器令牌','浏览器控制令牌','成员安装配置指令'])
+ for(const t of ['连接状态','中继服务器配置','浏览器控制','浏览器控制技能安装','复制安装口令','AI可访问文件白名单','悬浮小窗','服务器地址','服务器令牌'])
   assert.ok(relayPart34.includes(t),'relay panel sections: '+t)
+ for(const t of ['浏览器控制令牌','成员安装配置指令',"choose('选择成员'",'memberSel','声音与悬浮小窗','标签静音','relayCopyToken','relayRotateToken','tokenRow'])
+  assert.ok(!relayPart34.includes(t),'simplified relay panel must not contain: '+t)
  // 服务器令牌管理已从桌面端删除:无管理板块/创建/撤销,无管理接口调用
  for(const t of ['服务器令牌管理','创建新令牌','relayDeviceTokens','relayCreateDeviceToken','relayRevokeDeviceToken'])
   assert.ok(!relayPart34.includes(t),'no server-token management in app: '+t)
@@ -1675,6 +1681,76 @@ async function updateJobTests(){
  assert.ok(!rc34.includes('deviceId:config.deviceId')&&!rc34.includes('poll?device='),
   'app sends no device id, server recognizes token')
  n++;console.log('PASS V1.7.34 server-token identity, no in-app token management')
+ // 浏览器控制简化:五板块顺序、单一安装口令、凭据自动准备、旧凭据复用
+ {
+  const relayPart=settings.slice(settings.indexOf('async function relayPanel'),settings.indexOf('async function permissionsPanel'))
+  const order=['连接状态','中继服务器配置','浏览器控制','AI可访问文件白名单','悬浮小窗']
+    .map(t=>relayPart.indexOf("group('"+t+"'"))
+  assert.ok(order.every((v,i)=>v>=0&&(i===0||v>order[i-1])),'relay panel group order '+JSON.stringify(order))
+  assert.equal((relayPart.match(/rowAction\(installRow,'复制安装口令'/g)||[]).length,1,'exactly one copy install command button')
+  assert.ok(relayPart.includes("notice('安装口令已复制，去 Muse 对话框粘贴发送即可使用')"),'copy toast wording')
+  const {RelayClient,buildInstallCommand}=require('./relay-client.cjs')
+  const cmd=buildInstallCommand({url:'https://relay.example.com/collab-relay',credential:'cred-123',
+    members:[{code:'MAIN',name:'小娜'},{code:'B',name:'成员B'}]})
+  for(const t of ['https://relay.example.com/collab-relay','cred-123','x-relay-token','relay.example.com',
+    'collab-browser-control','custom_header:x-relay-token','MAIN(小娜)','{"action":"help"}','allowSend:true','AI可访问文件白名单'])
+    assert.ok(cmd.includes(t),'install command contains: '+t)
+  const safe={isEncryptionAvailable:()=>true,
+    encryptString:v=>Buffer.from(v,'utf8'),decryptString:b=>Buffer.from(b).toString('utf8')}
+  const realFetch=global.fetch
+  let rotateCount=0,rotateHash=''
+  global.fetch=async(url,opts={})=>{
+   const u=String(url)
+   if(u.endsWith('/device/rotate-token')){rotateCount++;rotateHash=JSON.parse(opts.body).tokenHash
+     return {ok:true,status:200,json:async()=>({ok:true})}}
+   if(u.includes('/device/poll')){await new Promise(r=>setTimeout(r,60))
+     return {ok:true,status:200,json:async()=>({ok:true,command:null})}}
+   return {ok:true,status:200,json:async()=>({ok:true})}
+  }
+  try{
+   const home1=fs2.mkdtempSync(path2.join(require('node:os').tmpdir(),'relay-client-test-'))
+   console.log('RELAY_CLIENT_TEST_HOME',home1)
+   const c1=new RelayClient(home1,safe,{execute:async()=>({ok:true}),log:()=>{},
+     controllerFile:path2.join(home1,'controller.json')})
+   const st1=await c1.save({url:'https://relay.example.com',token:'server-token'})
+   assert.equal(st1.installReady,true,'credential auto-provisioned on save')
+   assert.ok(!('controlTokens' in st1),'state exposes no token data')
+   assert.equal(rotateCount,1,'exactly one credential sync to relay')
+   const cmd1=await c1.installCommand([{code:'MAIN',name:'小娜'}])
+   const cred=(cmd1.match(/浏览器控制凭据:([0-9a-f]{64})/)||[])[1]
+   assert.ok(cred,'install command carries auto-provisioned credential')
+   assert.equal(crypto.createHash('sha256').update(cred).digest('hex'),rotateHash,
+     'relay only received credential hash')
+   const ctlFile=JSON.parse(fs2.readFileSync(path2.join(home1,'controller.json'),'utf8'))
+   assert.equal(ctlFile.token,cred,'controller.json synced with single credential')
+   assert.equal(ctlFile.url,'https://relay.example.com','controller.json url synced')
+   assert.equal(await c1.ensureControlCredential(),cred,'credential reused, not regenerated')
+   assert.equal(rotateCount,1,'no second sync on reuse')
+   c1.stop()
+   // 旧版已有凭据:直接复用为单一凭据,不重新生成、不同步,旧成员令牌保留
+   const home2=fs2.mkdtempSync(path2.join(require('node:os').tmpdir(),'relay-client-test-'))
+   console.log('RELAY_CLIENT_TEST_HOME',home2)
+   const c2=new RelayClient(home2,safe,{execute:async()=>({ok:true}),log:()=>{},
+     controllerFile:path2.join(home2,'controller.json')})
+   const st2=await c2.save({url:'https://relay.example.com',token:'server-token',
+     controlTokens:{admin:'legacy-admin-cred',members:{MAIN:'legacy-main-cred'}}})
+   assert.equal(st2.installReady,true,'legacy credential ready')
+   assert.equal(rotateCount,1,'legacy credential reused without sync')
+   const cmd2=await c2.installCommand([])
+   assert.ok(cmd2.includes('legacy-admin-cred'),'install command reuses legacy credential')
+   assert.equal(c2.config.controlTokens.members.MAIN,'legacy-main-cred','legacy member token retained')
+   c2.stop()
+  }finally{global.fetch=realFetch}
+  // 执行器:旧成员 scope 映射同一控制范围(可操作其他成员),缺省成员保留
+  const {createExecutor}=require('./automation.cjs')
+  const exec=createExecutor({home:__dirname,getMember:code=>code?{code,id:code}:null,
+   getWhitelist:()=>[],listTabs:()=>[],log:()=>{},peekPaused:()=>false})
+  const cross=await exec({action:'tabs',member:'B'},{type:'member',member:'MAIN'})
+  assert.equal(cross.ok,true,'legacy member scope can operate other member: '+JSON.stringify(cross))
+  const dflt=await exec({action:'tabs'},{type:'admin',legacyMember:'MAIN'})
+  assert.equal(dflt.ok,true,'legacy member default identity kept: '+JSON.stringify(dflt))
+  n++;console.log('PASS browser-control simplification: order/install command/auto-provision/legacy reuse')
+ }
 
 }
 

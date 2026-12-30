@@ -1101,8 +1101,8 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
       if(action==='publish')return {ok:false,blocked:true,code:'publish_blocked',layer:'automation',stage:'validate',retryable:false,reason:'默认停在发布前,等 yo 确认,不自动发布'}
       const m=getMember(d.member)
       if(!m)throw Object.assign(Error('member not found: '+String(d.member||'(missing)')+'; pass a valid member code'),{code:'member_not_found',retryable:false})
-      if(scope?.type==='member'&&m.code!==scope.member)
-        return {ok:false,code:403,layer:'automation',stage:'validate',retryable:false,error:'forbidden: this token can only operate member '+scope.member}
+      // 浏览器控制不区分账户:旧版成员令牌也映射为同一控制范围,可操作各
+      // 成员身份;仅保留其缺省成员身份(见 execute 里的 legacyMember)。
       if(action==='tabs'){const tabs=listTabs(m)
         return {ok:true,tabs,activeTabId:(tabs.find(t=>t.active)||{}).tabId||null}}
       // 接管暂停:在建标签/导航之前拦截写操作,不先开标签再报 blocked
@@ -1798,8 +1798,9 @@ function createExecutor({home,getMember,getWhitelist,openEntry,resolveTab,listTa
           {examples:[{action:'activateTab',tabId:'<tabId>'}]})
       if(action==='upload'&&(!Array.isArray(d.files)||!d.files.length))
         throw invalid(action,'upload needs files[]',{examples:[{action:'upload',files:['C:/whitelisted/a.png']}]})
-      if(scope?.type==='member'&&(d.member==null||String(d.member).trim()===''))
-        d={...d,member:scope.member}
+      const legacyMember=scope?.legacyMember||(scope?.type==='member'?scope.member:'')
+      if(legacyMember&&(d.member==null||String(d.member).trim()===''))
+        d={...d,member:legacyMember}
       const READONLY=['state','screenshot','tabs','stopBeforePublish','activateTab']
       const run=async()=>{
         // 排队等待不吃操作预算:真正开始执行时重置截止

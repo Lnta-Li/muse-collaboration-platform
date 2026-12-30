@@ -2,5 +2,5 @@
     "dependencies":  {
                          "electron":  "45.8.2"
                      },
-    "version":  "1.7.35"
+    "version":  "1.7.36"
 }

@@ -1,11 +1,12 @@
 'use strict'
 // 控制端示例:经中继操作多AI协作平台内建浏览器。
 // 用法:
-//   RELAY_URL=https://relay.example.com RELAY_TOKEN=<浏览器控制令牌> \
+//   RELAY_URL=https://relay.example.com RELAY_TOKEN=<浏览器控制凭据> \
 //     node controller.cjs '{"member":"MAIN","action":"state"}'
 //   node controller.cjs --config relay-controller.json '{"member":"MAIN","action":"tabs"}'
-// 配置文件格式:{"url":"https://...","token":"<浏览器控制令牌>"}
-// 浏览器控制令牌绑定所属设备,无需填写 deviceId,指令自动落到对应设备。
+// 配置文件格式:{"url":"https://...","token":"<浏览器控制凭据>"}
+// 浏览器控制凭据绑定所属设备且不区分账户,无需填写 deviceId,指令自动落到对应设备;
+// 用 member 指定要操作哪个成员身份。旧版管理员/成员令牌同样可用。
 const fs=require('node:fs')
 async function main(){
   const args=process.argv.slice(2)

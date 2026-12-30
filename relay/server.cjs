@@ -2,7 +2,7 @@
 // 多AI协作平台 · 独立中继服务(零依赖,Node 18+)
 // 控制端 POST /command -> 中继排队 -> 应用长轮询 GET /device/poll 取走执行
 // -> 应用 POST /device/result 回传 -> 控制端拿到结果。
-// 鉴权:服务器令牌与浏览器控制令牌分离;服务端只存 SHA-256 哈希。
+// 鉴权:服务器令牌与浏览器控制凭据分离;服务端只存 SHA-256 哈希。
 //
 // 多台设备共用同一中继:每台设备使用专属服务器令牌,服务器按令牌识别设备
 // (不需要设备标识),令牌哈希映射到内部设备记录。浏览器控制令牌按
@@ -16,15 +16,14 @@
 // 凭据 RELAY_INTERNAL_ADMIN_TOKEN_SHA256 + 本机直连 + 无转发头,Caddy 对外
 // 404),公开 /device/admin/tokens 已关闭;撤销后该设备立即断开,其浏览器
 // 控制令牌一并失效。tools 管理员后台在服务器侧调用内部接口。
-// 浏览器控制令牌分两种范围(每台设备内):
-//   管理员令牌:可操作本设备全部成员身份(管理员设备的初始管理员令牌
-//               来自 RELAY_CONTROLLER_TOKEN_SHA256,在应用设置里重置
-//               后以令牌状态文件为准;其他设备在自己应用里生成)。
-//   成员令牌:每位成员一枚,仅可操作自身身份;命令指定其他 member
-//             直接 403,不指定 member 时自动落到该成员。
-// 令牌状态文件(RELAY_TOKENS_FILE,默认与 server.cjs 同目录
-// relay-tokens.json)只存哈希,重启不丢;顶层 adminHash/members 仍
-// 镜像管理员设备的浏览器控制令牌,回退旧版 server.cjs 时管理员通道照常。
+// 浏览器控制不区分账户、不按成员发令牌:每台设备一枚内部控制凭据,由应用
+// 自动准备(哈希经 /device/rotate-token 同步到 admin 槽位),用户在应用设置
+// 里复制一条安装口令粘贴到 Muse 对话框即可安装使用。旧版已发放的管理员/
+// 成员令牌全部继续有效,统一映射为同一控制范围(可操作本设备各成员身份);
+// 旧成员令牌仅保留缺省成员身份:命令不填 member 时仍落到原成员,填其他
+// member 不再 403。令牌状态文件(RELAY_TOKENS_FILE,默认与 server.cjs 同
+// 目录 relay-tokens.json)只存哈希,重启不丢;顶层 adminHash/members 仍
+// 镜像管理员设备的控制凭据,回退旧版 server.cjs 时管理员通道照常。
 const http=require('node:http'),crypto=require('node:crypto'),fs=require('node:fs'),path=require('node:path')
 const PORT=Number(process.env.RELAY_PORT||18767)
 const HOST=process.env.RELAY_HOST||'127.0.0.1'
@@ -136,6 +135,7 @@ function tokenView(id,rec,selfId){
   return {id,mask:rec.mask||'',label:rec.label||'',owner:!!rec.owner,self:id===selfId,
     createdAt:rec.createdAt||null,
     online:!!lastSeen&&Date.now()-lastSeen<40000,lastSeen,
+    control:!!adminHashOf(id,rec)||Object.keys(rec.control.members).length>0,
     controlAdmin:!!adminHashOf(id,rec),
     controlMembers:Object.keys(rec.control.members).sort()}
 }
@@ -150,15 +150,16 @@ function dropDeviceQueue(id,reason){
       p.resolve({ok:false,code:'device_unavailable',layer:'relay',stage:'queued',
         error:reason,deviceId:id,retryable:false,mayHaveExecuted:false})}
 }
-// 返回浏览器控制令牌范围:{type:'admin',deviceId} |
-// {type:'member',member:'B',deviceId} | null
+// 返回浏览器控制范围:不区分账户,认出的任一控制凭据(单一凭据/旧管理员/
+// 旧成员令牌)都映射为同一范围 {type:'admin',deviceId};旧成员令牌额外带
+// legacyMember 作为缺省成员身份,保证旧安装不填 member 时行为不变。
 function controlScope(req){
   const raw=rawToken(req)
   if(!raw)return null
-  for(const [id,rec] of Object.entries(state.devices)){
+  for(const [id,rec] of Object.entries(state.devices)) {
     if(hashEq(raw,adminHashOf(id,rec)))return {type:'admin',deviceId:id}
     for(const [code,hash] of Object.entries(rec.control.members))
-      if(hashEq(raw,hash))return {type:'member',member:code,deviceId:id}
+      if(hashEq(raw,hash))return {type:'admin',deviceId:id,legacyMember:code}
   }
   return null
 }
@@ -253,27 +254,28 @@ const server=http.createServer(async(req,res)=>{
       // 公开令牌管理接口已关闭:令牌管理只走 tools 管理员后台的内部接口。
       if(pathname==='/device/admin/tokens'||pathname.startsWith('/device/admin/tokens/'))
         return reply(res,404,{ok:false,error:'not found'})
-      // 应用在设置里生成/重置浏览器控制令牌后,只把新令牌的哈希同步到这里,
-      // 按令牌所属设备记录存;令牌本体只存在应用本机加密配置里。
+      // 应用自动准备单一控制凭据后,只把凭据哈希同步到这里(admin 槽位,
+      // scope:'control' 为同义别名),按凭据所属设备记录存;凭据本体只存在
+      // 应用本机加密配置里。旧版 scope:'member' 仍接受,保证旧应用可同步。
       if(pathname==='/device/rotate-token'){
         if(req.method!=='POST')return reply(res,405,{ok:false,error:'method not allowed'})
         const d=await readBody(req)
         const hash=String(d.tokenHash||'').toLowerCase()
         if(!isHash(hash))return reply(res,400,{ok:false,error:'tokenHash must be sha256 hex'})
-        if(d.scope==='admin'){
+        if(d.scope==='admin'||d.scope==='control'){
           auth.record.control.adminHash=hash
         }else if(d.scope==='member'){
           const code=cleanMember(d.member)
           if(!/^[A-Z0-9_-]{1,32}$/.test(code))return reply(res,400,{ok:false,error:'member code invalid'})
           auth.record.control.members[code]=hash
-        }else return reply(res,400,{ok:false,error:'scope must be admin or member'})
+        }else return reply(res,400,{ok:false,error:'scope must be control, admin or member'})
         try{persistState()}catch(e){return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
         touchDevice(auth)
         log('rotate-token',auth.deviceId,d.scope,d.scope==='member'?cleanMember(d.member):'')
         return reply(res,200,{ok:true,scope:d.scope,member:d.scope==='member'?cleanMember(d.member):undefined})
       }
       if(pathname==='/device/token-scopes'){
-        return reply(res,200,{ok:true,isOwner:auth.isOwner,admin:true,
+        return reply(res,200,{ok:true,isOwner:auth.isOwner,control:true,admin:true,
           members:Object.keys(auth.record.control.members).sort()})
       }
       if(pathname==='/device/result'){
@@ -337,13 +339,10 @@ const server=http.createServer(async(req,res)=>{
       const deviceId=scope.deviceId
       const {deviceId:_a,device:_b,...command}=d
       if(!command.action)return reply(res,400,{ok:false,error:'action required'})
-      // 成员令牌范围:只能操作自己身份。指定其他 member 直接拒绝;
-      // 不指定时自动落到该成员。应用侧还会按解析出的成员编号再验一次。
-      if(scope.type==='member'){
-        if(command.member!=null&&String(command.member).trim()!==''&&cleanMember(command.member)!==scope.member)
-          return reply(res,403,{ok:false,code:'member_mismatch',error:'forbidden: this token can only operate member '+scope.member,scope})
-        command.member=scope.member
-      }
+      // 不区分账户:任一控制凭据可操作各成员身份。旧成员令牌仅保留缺省
+      // 成员身份,命令不填 member 时落到原成员,填其他 member 照常执行。
+      if(scope.legacyMember&&(command.member==null||String(command.member).trim()===''))
+        command.member=scope.legacyMember
       // timeoutMs(操作级)与 timeoutSec(中继级)冲突时提前报错,不让中继先超时、
       // 操作还在后台执行造成重复副作用
       const relaySec=Math.min(120,Math.max(5,Number(d.timeoutSec)||60))
@@ -376,7 +375,7 @@ const server=http.createServer(async(req,res)=>{
         if(waiter){clearTimeout(waiter.timer);item.state='dispatched';item.dispatchedAt=Date.now();waiter.resolve(item)}
         else dev.queue.push(item)
       })
-      log('command',deviceId,scope.type==='member'?scope.member:'admin',command.action,result&&result.ok!==false?'ok':'fail')
+      log('command',deviceId,scope.legacyMember||'control',command.action,result&&result.ok!==false?'ok':'fail')
       return reply(res,200,result)
     }
     return reply(res,404,{ok:false,error:'not found'})

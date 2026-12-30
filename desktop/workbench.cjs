@@ -1012,22 +1012,19 @@ async function handle(d){
  if(d.op.startsWith('relay')){
    try{
      if(d.op==='relayState')return {ok:true,...relay.state()}
-     if(d.op==='relaySave')return {ok:true,...relay.save(d)}
+     if(d.op==='relaySave')return {ok:true,...await relay.save(d)}
      if(d.op==='relayClear')return {ok:true,...relay.clear()}
      if(d.op==='relayTest')return await relay.test(d)
-     // 复制浏览器控制令牌:主进程直接写入剪贴板,令牌本体不进入渲染进程。
-     // scope='admin' 或成员编号;成员编号必须对应现有成员。
-     if(d.op==='relayCopyToken'||d.op==='relayRotateToken'){
-       const scope=String(d.scope||'')
-       if(scope!=='admin'&&![...members.values()].some(m=>!m.hidden&&m.code===scope))
-         return {ok:false,message:'成员不存在'}
-       if(d.op==='relayCopyToken'){
-         clipboard.writeText(relay.getControlToken(scope))
-         return {ok:true}
-       }
-       return {ok:true,...await relay.rotateControlToken(scope)}
-     }
-   }catch(e){return {ok:false,message:String(e.message||e)}}
+     // 复制安装口令:主进程拼好(含中继地址与自动准备的控制凭据)直接写
+    // 剪贴板,凭据本体不进入渲染进程;不区分账户、不选成员,成员名单只作
+    // 身份目录随口令带上,供 Muse 认领自己的成员编号。
+    if(d.op==='relayCopyInstallCommand'){
+      const roster=[...members.values()].filter(m=>!m.hidden)
+        .map(m=>({code:m.code,name:displayName(m)}))
+      clipboard.writeText(await relay.installCommand(roster))
+      return {ok:true}
+    }
+  }catch(e){return {ok:false,message:String(e.message||e)}}
  }
  if(d.op==='downloadPanel'){
    const a=d.anchor&&typeof d.anchor==='object'?d.anchor:null
@@ -2439,7 +2436,7 @@ app.whenReady().then(async()=>{
    log:entry=>{try{fs.appendFileSync(path.join(home,'automation-log.jsonl'),JSON.stringify({at:new Date().toISOString(),...entry})+'\n')}catch{}}
  })
  relay=new RelayClient(home,safeStorage,{execute:automation.execute,
-   controllerFile:path.join(app.getPath('home'),'.collab-relay','controller.json'),
+   controllerFile:test?path.join(home,'controller.json'):path.join(app.getPath('home'),'.collab-relay','controller.json'),
    log:entry=>{try{fs.appendFileSync(path.join(home,'automation-log.jsonl'),JSON.stringify({at:new Date().toISOString(),...entry})+'\n')}catch{}}})
  relay.start()
  const wb=ui.window&&[ui.window.x,ui.window.y,ui.window.width,ui.window.height].every(Number.isFinite)

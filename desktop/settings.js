@@ -304,10 +304,10 @@ async function downloadPanel(embedded){
 
 async function relayPanel(embedded){
  const s=await call('relayState').catch(()=>({configured:false}))
- if(embedded)paneHead('浏览器操控（中继服务器）','让控制端（例如你自己的 AI 助手）经你自己的中继服务器操作内建浏览器，与其他桥接服务无关。未配置时功能关闭，不影响正常使用。')
- else popup('浏览器操控（中继服务器）','让控制端（例如你自己的 AI 助手）经你自己的中继服务器操作内建浏览器，与其他桥接服务无关。未配置时功能关闭，不影响正常使用。')
+ if(embedded)paneHead('浏览器操控（中继服务器）','让 Muse 经你自己的中继服务器操作内建浏览器，与其他桥接服务无关。未配置时功能关闭，不影响正常使用。')
+ else popup('浏览器操控（中继服务器）','让 Muse 经你自己的中继服务器操作内建浏览器，与其他桥接服务无关。未配置时功能关闭，不影响正常使用。')
  const back=()=>refreshSection('relay')
- // 状态与开关
+ // 1. 连接状态
  const statusBox=group('连接状态')
  const status=node(statusBox,'p','','relayStatus')
  const paintStatus=st=>{
@@ -324,7 +324,64 @@ async function relayPanel(embedded){
  },1200)
  const enabledRow=switchRow('relayEnabled','启用浏览器操控','拨动后点下方「保存并连接」生效；关闭后断开中继连接，配置保留。',!s.configured||s.enabled,async()=>{})
  statusBox.append(enabledRow.parentElement)
- // 悬浮小窗默认位置:四角可选,默认左下角;只影响新建悬浮窗,
+ // 2. 中继服务器配置
+ const serverBox=group('中继服务器配置','在你的服务器部署仓库 relay/ 里的中继程序（Node 18+，零依赖，公网建议 HTTPS 反向代理，详见 relay/README.md），再填下面两项。服务器按服务器令牌识别设备，每台设备使用专属令牌；令牌只保存在本机并加密存储。')
+ const url=input('服务器地址',s.url||'','text',false)
+ url.placeholder='https://relay.example.com 或 https://example.com/collab-relay'
+ url.maxLength=512
+ const token=input('服务器令牌','','password',false)
+ token.placeholder=s.hasToken?'已保存，留空不修改':'部署中继时生成的服务器令牌'
+ serverBox.append(url.parentElement,token.parentElement)
+ const serverBtns=btnRow(serverBox)
+ rowAction(serverBtns,'保存并连接',async()=>{
+   const r=await call('relaySave',{url:url.value.trim(),token:token.value,enabled:enabledRow.checked})
+   if(!r.ok)return fail(r.message||'保存失败，请检查输入。')
+   notice(r.installReady?'中继配置已保存':'中继配置已保存，连接成功后即可复制安装口令')
+   await back()
+ },'primaryBtn')
+ rowAction(serverBtns,'测试连接',async()=>{
+   const r=await call('relayTest',{url:url.value.trim(),token:token.value})
+   if(r.ok){notice('中继连接成功');paintStatus(await call('relayState'))}
+   else fail('连接失败：'+(r.message||'请检查地址与令牌'))
+ })
+ if(s.configured)rowAction(serverBtns,'清除配置',()=>{
+   popup('清除中继配置？','将删除本机保存的服务器地址、服务器令牌与浏览器控制凭据，浏览器操控随即关闭。服务器上的凭据哈希不受影响。','清除',async()=>{
+     await call('relayClear')
+     notice('中继配置已清除')
+     await back()
+   },{label:'取消',fn:back})
+ },'danger')
+ // 3. 浏览器控制:不区分账户、不选成员,只有一条安装口令(相当于内置技能,
+ // 用户选择安装或不安装)。凭据由应用自动准备,口令在主进程拼好写剪贴板,
+ // 凭据本体不进入渲染进程。
+ const controlBox=group('浏览器控制')
+ const installRow=node(controlBox,'div','','permRow installRow')
+ const installText=node(installRow,'div','','permText')
+ node(installText,'b','浏览器控制技能安装')
+ node(installText,'small','复制安装口令后，粘贴到 Muse 对话框发送即可完成安装，安装后 Muse 就能操作内建浏览器。不需要选择成员，也不需要另外生成令牌；不想安装时不用复制，不影响其他功能。口令内含本机浏览器控制凭据，请勿转发给他人。')
+ const copyBtn=rowAction(installRow,'复制安装口令',async()=>{
+   copyBtn.disabled=true
+   try{
+     const r=await call('relayCopyInstallCommand')
+     if(!r.ok)return notice(r.message||'复制失败，请先保存中继服务器配置并确认连接正常')
+     notice('安装口令已复制，去 Muse 对话框粘贴发送即可使用')
+   }catch{notice('复制失败，请先保存中继服务器配置并确认连接正常')}
+   finally{copyBtn.disabled=false}
+ },'primaryBtn installCopyBtn')
+ // 4. AI可访问文件白名单:全局一份,对所有成员生效(不再按成员分别设置)。
+ const wlBox=group('AI可访问文件白名单','AI 自动化上传文件时，只允许读取下列文件夹内的文件，对所有成员生效。发布动作默认拦截、停在发布前等本人确认；操作写入本机日志。')
+ const paintWl=list=>{
+   wlBox.replaceChildren()
+   if(!list.length)node(wlBox,'small','尚未添加文件夹','emptyRow')
+   for(const dir of list){
+     const row=node(wlBox,'div','','vaultRow')
+     const b=node(row,'b',dir);b.title=dir
+     const del=btn(row,'删除',async()=>paintWl(await call('whitelistRemove',{dir})));del.type='button'
+   }
+ }
+ paintWl(await call('whitelist').catch(()=>[]))
+ rowAction(btnRow(),'添加文件夹…',async()=>paintWl(await call('whitelistChoose')))
+ // 5. 悬浮小窗默认位置:四角可选,默认左下角;只影响新建悬浮窗,
  // 已手动拖动过的位置不被覆盖,改设置不移动正在悬浮的窗口。
  const floatBox=group('悬浮小窗')
  const floatState=await call('generalSettings').catch(()=>({floatCorner:'bottom-left'}))
@@ -345,116 +402,6 @@ async function relayPanel(embedded){
      floatState.floatCorner=floatSel.value;notice('悬浮小窗默认位置已保存')}
    catch{floatSel.value=prev;fail('设置失败，请重试。')}
    finally{floatSel.disabled=false}
- }
- // 文件白名单:全局一份,对所有成员生效(不再按成员分别设置)。
- node(root(),'h3','文件白名单','groupTitle')
- node(root(),'small','AI 自动化上传文件时，只允许读取下列文件夹内的文件，对所有成员生效。')
- const wlBox=node(root(),'div','','group')
- const paintWl=list=>{
-   wlBox.replaceChildren()
-   if(!list.length)node(wlBox,'small','尚未添加文件夹','emptyRow')
-   for(const dir of list){
-     const row=node(wlBox,'div','','vaultRow')
-     const b=node(row,'b',dir);b.title=dir
-     const del=btn(row,'删除',async()=>paintWl(await call('whitelistRemove',{dir})));del.type='button'
-   }
- }
- paintWl(await call('whitelist').catch(()=>[]))
- rowAction(btnRow(),'添加文件夹…',async()=>paintWl(await call('whitelistChoose')))
- // 服务器配置
- const serverBox=group('中继服务器','在你的服务器部署仓库 relay/ 里的中继程序（Node 18+，零依赖，公网建议 HTTPS 反向代理，详见 relay/README.md），再填下面两项。服务器按服务器令牌识别设备，每台设备使用专属令牌；令牌只保存在本机并加密存储。')
- const url=input('服务器地址',s.url||'','text',false)
- url.placeholder='https://relay.example.com 或 https://example.com/collab-relay'
- url.maxLength=512
- const token=input('服务器令牌','','password',false)
- token.placeholder=s.hasToken?'已保存，留空不修改':'部署中继时生成的服务器令牌'
- serverBox.append(url.parentElement,token.parentElement)
- const serverBtns=btnRow(serverBox)
- rowAction(serverBtns,'保存并连接',async()=>{
-   const r=await call('relaySave',{url:url.value.trim(),token:token.value,enabled:enabledRow.checked})
-   if(!r.ok)return fail(r.message||'保存失败，请检查输入。')
-   notice('中继配置已保存')
-   await back()
- },'primaryBtn')
- rowAction(serverBtns,'测试连接',async()=>{
-   const r=await call('relayTest',{url:url.value.trim(),token:token.value})
-   if(r.ok){notice('中继连接成功');paintStatus(await call('relayState'))}
-   else fail('连接失败：'+(r.message||'请检查地址与令牌'))
- })
- if(s.configured)rowAction(serverBtns,'清除配置',()=>{
-   popup('清除中继配置？','将删除本机保存的服务器地址、服务器令牌与全部浏览器控制令牌，浏览器操控随即关闭。服务器上的令牌哈希不受影响。','清除',async()=>{
-     await call('relayClear')
-     notice('中继配置已清除')
-     await back()
-   },{label:'取消',fn:back})
- },'danger')
- // 浏览器控制令牌:全部成员令牌(scope=admin,协议标识)+成员令牌(仅操作自身身份)
- const tokenBox=group('浏览器控制令牌','Muse 向内建浏览器发送指令时使用的授权令牌，按成员隔离：每位成员仅可操作自身身份，全部成员令牌可操作全部成员身份。令牌仅保存在本机加密配置中，服务器仅保存哈希。复制后请通过安全连接器录入，不要在聊天中明文发送。')
- const tokens=s.controlTokens||{admin:{has:false,masked:''},members:{}}
- const tokenRow=(scope,label,desc,info)=>{
-   const row=node(tokenBox,'div','','tokenRow')
-   const text=node(row,'div','','tokenText')
-   node(text,'b',label)
-   node(text,'small',desc)
-   node(text,'code',info.has?info.masked:'尚未生成','tokenMask')
-   const btns=node(row,'div','','tokenBtns')
-   const copy=rowAction(btns,'复制',()=>{
-     popup('复制'+label+'？','令牌将复制到剪贴板。粘贴给 Muse 时请走安全连接器录入，不要发在聊天明文里。','复制令牌',async()=>{
-       const r=await call('relayCopyToken',{scope})
-       if(!r.ok)return fail(r.message||'复制失败')
-       notice(label+'已复制')
-       await back()
-     },{label:'取消',fn:back})
-   })
-   copy.disabled=!info.has||!s.configured
-   rowAction(btns,info.has?'重置':'生成',()=>{
-     const warn=info.has
-       ?'旧令牌立即失效，已配置该令牌的 Muse 需重新录入新令牌。'+(scope==='admin'?'本机 controller.json 会同步更新，已有通道不断。':'只影响这个成员，不影响其他成员与全部成员令牌。')
-       :'生成后将该令牌通过安全连接器录入对应 Muse，该令牌仅可操作该成员身份。'
-     popup((info.has?'重置':'生成')+label+'？',warn,info.has?'确认重置':'确认生成',async()=>{
-       const r=await call('relayRotateToken',{scope})
-       if(!r.ok)return fail('操作失败：'+(r.message||'请检查中继连接'))
-       notice(label+(info.has?'已重置':'已生成')+'，旧令牌已失效')
-       await back()
-     },{label:'取消',fn:back})
-   },info.has?'danger':'')
- }
- tokenRow('admin','全部成员浏览器控制令牌','可操作全部成员身份',tokens.admin)
- for(const m of model.members){
-   if(m.hidden)continue
-   tokenRow(m.code,name(m.id)+' 的浏览器控制令牌','只能操作「'+name(m.id)+'」身份（编号 '+m.code+'）',tokens.members[m.code]||{has:false,masked:''})
- }
- if(!s.configured)node(tokenBox,'small','先保存上面的中继服务器配置，才能生成浏览器控制令牌。','emptyRow')
- // 成员安装配置指令:按成员生成,浏览器控制令牌单独复制
- const phraseBox=group('成员安装配置指令','复制给对应成员 Muse 的配置文本，包含中继地址与浏览器控制令牌的录入说明。选择成员后复制，并粘贴到该成员 Muse 的输入框发送；浏览器控制令牌需在上方单独复制，并通过安全连接器录入。每位成员配置一次即可。')
- const members=model.members.filter(m=>!m.hidden)
- const memberSel=choose('选择成员',members.map(m=>[m.code,name(m.id)+'（编号 '+m.code+'）']))
- phraseBox.append(memberSel.parentElement)
- const copyBtn=rowAction(btnRow(phraseBox),'复制成员安装配置指令',async()=>{
-   const code=memberSel.value
-   const label=name(members.find(m=>m.code===code).id)
-   const phrase=[
-     '你现在运行在「多AI协作平台」应用里。这个应用有内建浏览器，每个成员身份的登录态互相隔离。',
-     '你可以通过中继 API 操作内建浏览器：以你自己的成员身份（'+label+'，编号 '+code+'）打开网页、点击、填文字、上传文件白名单文件夹内的文件、读页面状态、截图。发布动作默认停在发布前等我确认，不要自动发布。',
-     '中继地址：'+(url.value.trim()||'（尚未配置，请先在应用设置里填写）'),
-     '你的浏览器控制令牌不要写在聊天明文里：请通过安全连接器录入（我会在应用设置「浏览器操控 → 浏览器控制令牌」里复制你自己的令牌，再在安全页面填写）。该令牌只能操作你自己的身份，命令里 member 填 '+code+' 或不填。连接方式：POST 中继地址 + /command，请求头 x-relay-token 带浏览器控制令牌，JSON 体含 member、action（不要填 deviceId，令牌自动落到这台电脑）。常用 action：open / newTab / goto / tabs / click / fill / type / keyboard / coordinateClick / scroll / state / upload / screenshot / stopBeforePublish。click/fill 按 selector 或 text/aria-label 定位（穿透 shadow DOM），动作走真实鼠标键盘输入，默认拟人节奏，不要试图脚本注入赋值。发送/发布按钮默认拦截，停在发送前等我确认；我明确授权发送时才传 allowSend:true。',
-     '不要用云浏览器，不要用 Chrome 扩展，就用这个中继操作应用的内建浏览器。配置一次即可，之后记住这个方式。'
-   ].join('\n')
-   try{await navigator.clipboard.writeText(phrase)}
-   catch{
-     const t=document.createElement('textarea');t.value=phrase;document.body.append(t);t.select()
-     document.execCommand('copy');t.remove()
-   }
-   copyBtn.textContent='已复制 ✓'
-   notice('成员安装配置指令已复制')
-   setTimeout(()=>copyBtn.textContent='复制成员安装配置指令',2000)
- },'copyPhrase')
- node(root(),'small','安全规则不变：文件上传限文件白名单（对所有成员生效）；发布动作默认拦截、停在发布前等本人确认；操作写入本机日志。','emptyNote')
- const soundBox=group('声音与悬浮小窗')
- const soundRows=[['标签静音','AI 新建的标签默认静音，你自己新建的标签默认有声；之后是否出声完全由你在标签上手动决定，AI 操作不会改动你的设置。'],['悬浮小窗','AI 操作时可把浏览器窗口缩成右下角小窗（固定 16:9）；悬浮中不能接管，恢复正常窗口后才能接管。']]
- for(const [label,desc] of soundRows){
-   const r=node(soundBox,'div','','permRow')
-   const t=node(r,'div','','permText');node(t,'b',label);node(t,'small',desc)
  }
 }
 async function permissionsPanel(embedded){
@@ -559,7 +506,7 @@ async function generalPanel(){
    const tile=btn(iconPick,'',()=>chooseIcon(key));tile.type='button'
    tile.className='iconTile';tile.setAttribute('aria-label',label)
    const img=node(tile,'img');img.alt=label;if(src)img.src=src
-   if(key==='custom')node(tile,'span','上传图片','iconUploadHint')
+   if(key==='custom'){const hint=node(tile,'span','+','iconUploadHint');hint.setAttribute('aria-hidden','true')}
    node(tile,'span',label,'iconTileLabel')
    node(tile,'span','✓','iconTileCheck')
    tiles[key]=tile
@@ -718,7 +665,7 @@ const SETTINGS_SECTIONS=[
  ['general','通用','外观、窗口与启动',generalPanel],
  ['members','成员账号','登录与网站密码',membersPanel],
  ['download','下载','保存位置与下载记录',downloadPanel],
- ['relay','浏览器操控','中继服务器、浏览器控制令牌、成员安装配置指令与文件白名单',relayPanel],
+ ['relay','浏览器操控','连接状态、中继服务器配置、浏览器控制、AI可访问文件白名单与悬浮小窗',relayPanel],
  ['permissions','隐私与权限','麦克风、摄像头等开关',permissionsPanel],
  ['shortcuts','快捷键','常用键盘快捷方式',shortcutsPanel],
  ['about','关于','版本与数据位置',aboutPanel]

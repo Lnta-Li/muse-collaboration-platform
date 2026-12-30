@@ -249,33 +249,36 @@ async function main(){
     assert.ok(Math.abs(after.width-920)<=2&&Math.abs(after.height-640)<=2,'bounds restored '+JSON.stringify(after))
     await b.screenshot({path:path.join(shotDir,'05-尺寸恢复后主页.png')})
     pass('window size memory across close/reopen')
-    // 中继:未配置引导 -> 填配置 -> 连接 -> 经通道操作
+    // 中继:未配置引导 -> 填配置 -> 连接 -> 凭据自动准备 -> 经通道操作
     await p.bringToFront()
-    await p.getByLabel('设置',{exact:true}).click()
-    await p.getByRole('button',{name:'浏览器操控（中继服务器）'}).click()
-    await p.waitForFunction(()=>document.querySelector('#fields')?.textContent.includes('未配置'))
-    assert.match(await p.locator('#fields').innerText(),/relay\/README\.md/)
+    await p.locator('#settings').click();await sleep(600)
+    await p.getByRole('button',{name:'浏览器操控'}).click();await sleep(800)
+    await p.waitForFunction(()=>document.querySelector('#settingsPage')?.textContent.includes('未配置'))
+    assert.match(await p.locator('#settingsPage').innerText(),/relay\/README\.md/)
     await p.screenshot({path:path.join(shotDir,'06-中继未配置引导.png')})
     await p.locator('label',{hasText:'服务器地址'}).locator('input').fill(relayUrl)
-    await p.locator('label',{hasText:'设备名称'}).locator('input').fill('testdev')
     await p.locator('label',{hasText:'服务器令牌'}).locator('input').fill('dev-test-token')
-    await p.getByRole('button',{name:'测试连接'}).click()
-    await p.waitForFunction(()=>document.body.textContent.includes('中继连接成功'))
-    await p.locator('#ok').click()
+    await p.getByRole('button',{name:'保存并连接'}).click()
     try{
-      await p.waitForFunction(()=>document.querySelector('#fields')?.textContent.includes('已连接'),null,{timeout:12000})
+      await p.waitForFunction(()=>document.querySelector('#settingsPage')?.textContent.includes('已连接'),null,{timeout:12000})
     }catch(e){
-      console.log('DEBUG fields',(await p.locator('#fields').innerText()).slice(0,400))
+      console.log('DEBUG settingsPage',(await p.locator('#settingsPage').innerText()).slice(0,400))
       console.log('DEBUG relayState',await p.evaluate(async()=>desk.command({op:'relayState'})))
       throw e
     }
+    const relaySt=await p.evaluate(async()=>desk.command({op:'relayState'}))
+    assert.equal(relaySt.installReady,true,'single credential auto-provisioned on save')
     await p.screenshot({path:path.join(shotDir,'07-中继已连接.png')})
-    await p.locator('#cancel').click()
-    pass('relay unconfigured guide + configure + connected')
+    await p.getByRole('button',{name:'返回协作中心'}).click();await sleep(400)
+    pass('relay unconfigured guide + configure + connected + auto-provision')
+    // 安装口令里的单一凭据同步回写隔离 controller.json,测试从这里取(不进渲染进程)
+    const ctlCfg=JSON.parse(fs.readFileSync(path.join(home,'controller.json'),'utf8'))
+    assert.equal(ctlCfg.url,relayUrl)
+    assert.match(ctlCfg.token,/^[0-9a-f]{64}$/)
     const relayCmd=async command=>{
       const res=await fetch(relayUrl+'/command',{method:'POST',
-        headers:{'content-type':'application/json','x-relay-token':'ctl-test-token'},
-        body:JSON.stringify({deviceId:'testdev',...command})})
+        headers:{'content-type':'application/json','x-relay-token':ctlCfg.token},
+        body:JSON.stringify(command)})
       return res.json()
     }
     const viaRelay=await relayCmd({member:'MAIN',action:'open',url:base+'/a'})
