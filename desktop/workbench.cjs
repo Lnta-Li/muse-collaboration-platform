@@ -143,7 +143,7 @@ try{
   fs.rmSync(resultFile,{force:true})
  }
  for(const name of fs.existsSync(updDir)?fs.readdirSync(updDir):[])
-  if(/^(release\.zip(\.part)?|extracted|apply-update\.ps1|update-ready\.txt|update-config\.json|backup-)/.test(name))
+  if(/^(release\.zip(\.part)?|extracted|apply-update\.ps1|update-ready\.txt|update-config\.json|backup-|helper-)/.test(name))
    fs.rmSync(path.join(updDir,name),{recursive:true,force:true})
  if(app.isPackaged){
   const parent=path.dirname(path.dirname(process.execPath))
@@ -302,11 +302,12 @@ async function runUpdateJob(d){
  updateAbort=new AbortController()
  const signal=updateAbort.signal
  const cancelled=()=>signal.aborted
- let stagingDir=null
+ let stagingDir=null,helperDir=null,helperReady=false
  try{
   await fsp.mkdir(workDir,{recursive:true})
   // 预检:磁盘/可写/模式,下载前就报人话错误,不白下 146MB
-  const need=(d.asset.size||150*1048576)*3
+  // 余量含 zip+解压暂存+旧版备份+独立 helper 副本(新版 exe 一份)
+  const need=(d.asset.size||150*1048576)*4
   const pre=await updater.preflightUpdate({installDir,workDir,needBytes:need})
   if(!pre.ok)throw Object.assign(Error(pre.errors[0]),{human:true})
   const parent=path.dirname(installDir)
@@ -370,10 +371,15 @@ async function runUpdateJob(d){
    if(e.human)throw e
    throw Object.assign(Error('发行包校验失败：'+String(e.message||e)+'，已中止更新，程序未改动'),{human:true})
   }
-  // 覆盖:原生 helper(本程序 exe 以 Node 模式运行当前 updater 代码),
+  // 覆盖:独立后台 helper——暂存新版 exe+运行时+暂存版 updater 代码
+  // 复制到 AppData 更新目录(安装/暂存目录之外)以 Node 模式启动。
+  // 绝不从安装目录启动:Windows 不许改名含运行中 exe 的目录,
+  // V1.7.31 就是这样恒 EPERM/EBUSY 失败。helper 就绪后前台退出,
+  // helper 等进程完全退出再同路径同名替换并重启新版,快捷方式/
+  // 任务栏/开始菜单指向不变;失败回退旧版并重启旧版。
   // 不经 PowerShell/脚本文件/执行策略,中文与空格路径全程 Unicode;
   // 配置走 UTF-8 JSON 文件,等 ready 标记再退出避免竞态。
-  setUpdateJob({phase:'staging',message:'正在准备覆盖更新，程序马上重启…'},true)
+  setUpdateJob({phase:'staging',message:'正在准备后台更新程序，程序马上重启…'},true)
   const readyFile=path.join(workDir,'update-ready.txt')
   const resultFile=path.join(workDir,'update-result.json')
   const configFile=path.join(workDir,'update-config.json')
@@ -383,27 +389,45 @@ async function runUpdateJob(d){
    newDir:newRoot,backupDir,exeName,logFile,readyFile,resultFile,
    expectedVersion:d.latest,mode:pre.mode,
    cleanupPaths:[zipPath,zipPath+'.part',stagingDir]}),'utf8')
+  const helper=await updater.prepareHelper(
+   {installDir,newDir:newRoot,exeName,workDir,stamp}).catch(e=>{
+    const human=e.human?e.message:updater.humanFsError(e,'准备后台更新程序')
+    throw Object.assign(Error(human
+     ||('后台更新程序准备失败：'+String(e.message||e)+'，已中止更新，程序未改动，可重试')),{human:true})
+   })
+  helperDir=helper.helperDir
   const {spawn}=require('node:child_process')
-  const child=spawn(process.execPath,
+  const child=spawn(helper.helperExe,
    ['-e','require(process.argv[1]).runApplyHelper(process.argv[2])',
-    path.join(__dirname,'updater.cjs'),configFile],
-   {detached:true,stdio:'ignore',windowsHide:true,
+    helper.helperUpdater,configFile],
+   {detached:true,stdio:'ignore',windowsHide:true,cwd:workDir,
     env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}})
+  updateChild=child
   child.unref()
   let ready=false
   for(let i=0;i<75&&!ready;i++){
    await new Promise(r=>setTimeout(r,200))
    ready=await fsp.access(readyFile).then(()=>true).catch(()=>false)
   }
-  if(!ready)throw Object.assign(Error('覆盖更新程序未能启动（可能被杀毒软件拦截），已中止更新，程序未改动，可重试或把程序文件夹加入杀毒白名单'),{human:true})
+  if(!ready){
+   try{child.kill()}catch{}
+   throw Object.assign(Error('后台更新程序未能启动（可能被杀毒软件拦截），已中止更新，程序未改动，可重试或把程序文件夹加入杀毒白名单'),{human:true})
+  }
+  helperReady=true
   setUpdateJob({phase:'restarting',
    message:'更新已下载校验完成，程序将重启并覆盖到 '+d.latest},true)
-  setTimeout(()=>{quitting=true;captureUi();saveUi(true);app.quit()},600)
+  // 保存状态后退出;单实例锁随进程退出释放,helper 等 pid 完全退出
+  // 才替换,新版重启时锁已空。宽限后未退 helper 会关闭前台进程。
+  setTimeout(()=>{quitting=true;captureUi();saveUi(true)
+   try{app.releaseSingleInstanceLock()}catch{}
+   app.quit()},600)
  }catch(e){
   // 取消/失败都清半成品,程序未改动,可重试
   await fsp.rm(zipPath,{force:true}).catch(()=>{})
   await fsp.rm(zipPath+'.part',{force:true}).catch(()=>{})
   if(stagingDir)await fsp.rm(stagingDir,{recursive:true,force:true}).catch(()=>{})
+  // helper 未就绪就失败时其副本可清;已就绪则它在运行,留待新版启动清理
+  if(helperDir&&!helperReady)await fsp.rm(helperDir,{recursive:true,force:true}).catch(()=>{})
   if(cancelled()||e.code==='UPDATE_CANCELLED'||e.name==='AbortError'){
    setUpdateJob({phase:'cancelled',speed:0,
     message:'已取消更新，下载的半成品已清理，程序未改动'},true)

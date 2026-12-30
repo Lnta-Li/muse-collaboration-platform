@@ -124,12 +124,21 @@ function markSeen(state,decision){
   if(decision&&decision.latest)next.updateSeenVersion=decision.latest
   return next
 }
-// ===== 覆盖更新:原生 Node helper,彻底不依赖 PowerShell =====
-// 历史根因:PS 脚本文件 UTF-8 无 BOM 被 PS5.1 按 GBK 解码,中文路径乱码,
-// 覆盖静默失败。结构性消除:解压与覆盖全在 Node 内完成,helper 由程序自身
-// exe 以 ELECTRON_RUN_AS_NODE=1 启动(见 workbench),不经脚本文件、不受
-// 执行策略 Restricted 影响、路径全程 Unicode。helper 代码在换入前已载入
-// 内存,安装目录被改名不影响其继续运行。
+// ===== 覆盖更新:独立后台 helper,彻底不依赖 PowerShell =====
+// 历史根因一:PS 脚本文件 UTF-8 无 BOM 被 PS5.1 按 GBK 解码,中文路径乱码,
+// 覆盖静默失败。结构性消除:解压与覆盖全在 Node 内完成,不经脚本文件、
+// 不受执行策略 Restricted 影响、路径全程 Unicode。
+// 历史根因二(V1.7.31 实测):helper 由安装目录自身的 exe 启动、加载安装
+// 目录 resources/app 里的 updater 代码,Windows 不允许改名一个含正在
+// 运行 exe/DLL 的目录,rename 恒 EPERM/EBUSY,重试多少次都没用。
+// 结构性消除:helper 是独立轻量后台程序——把暂存新版 exe 及 Node 模式
+// 必需运行时文件复制到 AppData 更新目录(安装目录与暂存新版目录之外)
+// 再以 ELECTRON_RUN_AS_NODE=1 启动,updater 代码也加载暂存新版那份
+// 副本。绝不从安装目录启动 helper 做改名覆盖;暂存包不完整就中止、
+// 旧版不动。流程:后台 helper 就绪 -> 前台退出(超时未退由 helper
+// 关闭前台进程)-> 等进程完全退出 -> 同路径同 exe 名替换(快捷方式/
+// 任务栏/开始菜单指向不变,不重建不改指向)-> 重启新版;失败回退
+// 旧版并重启旧版。
 const fsp2=()=>require('node:fs').promises
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 // Windows 长路径:超过阈值加 \\?\ 前缀(仅绝对本地路径;UNC 用 \\?\UNC\)
@@ -140,15 +149,19 @@ function longPath(p){
   if(abs.startsWith('\\\\'))return '\\\\?\\UNC\\'+abs.slice(2)
   return '\\\\?\\'+abs
 }
-// 文件系统错误 -> 人话(权限/占用/磁盘满/路径过长),不裸抛英文码
+// 文件系统错误 -> 人话(权限/占用/磁盘满/路径过长),不裸抛英文码。
+// 占用与真权限必须分开说:Windows 上改名/锁定含运行中 exe 的目录报
+// EPERM/EBUSY,那是文件被占用,不是没权限(V1.7.31 误报过);只有
+// EACCES、非改名操作的 EPERM、预检不可写才报没有写入权限。
 function humanFsError(e,ctx){
   const code=e&&e.code||''
   const where=ctx?('（'+ctx+'）'):''
   if(code==='ENOSPC')return '磁盘空间不足'+where+'，请清理磁盘后重试，程序未改动'
+  if(code==='EBUSY'||code==='ELOCKED'
+    ||(code==='EPERM'&&(e.syscall==='rename'||/覆盖|改名/.test(String(ctx||'')))))
+    return '文件被占用'+where+'：程序文件正被运行中的进程或杀毒软件锁住，请完全退出程序（包括托盘图标）后重试，程序未改动'
   if(code==='EACCES'||code==='EPERM')
     return '没有写入权限'+where+'：安装目录可能只读或需要管理员权限，请把程序文件夹移到可写位置（如桌面/文档）后重试，程序未改动'
-  if(code==='EBUSY'||code==='ELOCKED')
-    return '文件被占用'+where+'：可能有杀毒软件或残留进程锁住程序文件，请稍等片刻或关闭占用后重试，程序未改动'
   if(code==='ENAMETOOLONG')return '安装路径过长'+where+'，请把程序文件夹移到较短路径后重试，程序未改动'
   if(code==='EXDEV')return '跨磁盘移动失败'+where+'，已中止更新，程序未改动，可重试'
   return null
@@ -181,6 +194,42 @@ async function renameRetry(src,dst){const fsp=fsp2()
 const sameVolume=(a,b)=>{const path=require('node:path')
   return path.parse(path.resolve(a)).root.toLowerCase()
     ===path.parse(path.resolve(b)).root.toLowerCase()}
+// 路径是否位于目录内(含目录本身);Windows 大小写不敏感
+function isPathInside(child,dir){
+  const path=require('node:path')
+  const c=path.resolve(String(child)),d=path.resolve(String(dir))
+  const norm=p=>process.platform==='win32'?p.toLowerCase():p
+  return norm(c)===norm(d)||norm(c).startsWith(norm(d)+path.sep)
+}
+// Electron exe 以 Node 模式运行必需的同目录运行时文件(实测:缺
+// icudtl.dat 直接报 ICU 错误退出;快照文件一并带上)。只复制这几件,
+// helper 目录在 AppData,更新后由新版启动时清理。
+const HELPER_RUNTIME_FILES=['icudtl.dat','snapshot_blob.bin','v8_context_snapshot.bin']
+// 准备独立后台 helper:暂存新版 exe+运行时+暂存版 updater 代码复制到
+// workDir 下的 helper 目录(必须在安装目录与暂存新版目录之外,否则
+// 改名替换仍会被运行中的 helper 镜像挡住)。暂存包缺 exe/updater 时
+// 抛人话错误中止,绝不回退到从安装目录启动。
+async function prepareHelper({installDir,newDir,exeName,workDir,stamp}){
+  const fs=require('node:fs'),path=require('node:path'),fsp=fsp2()
+  const stagedExe=path.join(newDir,exeName)
+  const stagedUpdater=path.join(newDir,'resources','app','updater.cjs')
+  if(!fs.existsSync(longPath(stagedExe))||!fs.existsSync(longPath(stagedUpdater)))
+    throw Object.assign(Error('更新暂存包不完整（缺新版程序文件），已中止更新，旧版未改动，可重试'),{human:true})
+  const helperDir=path.join(workDir,'helper-'+(stamp||Date.now()))
+  if(isPathInside(helperDir,installDir)||isPathInside(helperDir,newDir))
+    throw Object.assign(Error('后台更新程序目录位置异常，已中止更新，旧版未改动，可重试'),{human:true})
+  await fsp.mkdir(longPath(helperDir),{recursive:true})
+  const helperExe=path.join(helperDir,exeName)
+  const helperUpdater=path.join(helperDir,'updater.cjs')
+  await retryFs(()=>fsp.copyFile(longPath(stagedExe),longPath(helperExe)),5,400)
+  for(const f of HELPER_RUNTIME_FILES){
+    const src=path.join(newDir,f)
+    if(fs.existsSync(longPath(src)))
+      await retryFs(()=>fsp.copyFile(longPath(src),longPath(path.join(helperDir,f))),5,400)
+  }
+  await fsp.copyFile(longPath(stagedUpdater),longPath(helperUpdater))
+  return {helperDir,helperExe,helperUpdater}
+}
 // 原生 ZIP 解压:中央目录解析 + store/deflate(zlib),支持 ZIP64、UTF-8
 // 文件名、长路径;拒绝路径穿越与符号链接条目。signal 可取消。
 async function extractZip(zipPath,destDir,opts){
@@ -298,9 +347,13 @@ async function preflightUpdate({installDir,workDir,needBytes}){
   return {ok:!errors.length,errors,parentWritable,installWritable,workWritable,
     free,mode:parentWritable?'rename':'copy'}
 }
-// 覆盖执行(helper 内运行):等旧进程退出 -> 换入新版 -> 校验版本 ->
-// 成功清理,失败回退旧版并重启。rename 模式同卷目录改名(占用重试);
+// 覆盖执行(独立后台 helper 内运行,helper 镜像在安装/暂存目录之外):
+// 就绪 -> 前台退出(宽限后仍未退由 helper 关闭前台进程)-> 等完全退出
+// -> 同路径同 exe 名换入新版 -> 校验版本 -> 成功清理并重启新版;
+// 失败回退旧版并重启旧版。rename 模式同卷目录改名(占用重试);
 // copy 模式跨卷/父目录只读时逐文件拷贝覆盖,备份在 AppData。
+// 同路径同名覆盖使已有快捷方式/任务栏/开始菜单指向原样有效,
+// 不重建、不改指向。
 async function applyUpdate(cfg){
   const fs=require('node:fs'),path=require('node:path'),fsp=fsp2()
   const log=m=>{try{fs.appendFileSync(longPath(cfg.logFile),
@@ -313,18 +366,42 @@ async function applyUpdate(cfg){
     try{
       const {spawn}=require('node:child_process')
       const exe=path.join(cfg.installDir,cfg.exeName)
-      if(fs.existsSync(longPath(exe)))
-        spawn(exe,[],{detached:true,stdio:'ignore',cwd:cfg.installDir}).unref()
+      if(fs.existsSync(longPath(exe))){
+        log('launch '+exe)
+        // helper 自身带 ELECTRON_RUN_AS_NODE=1,重启新版必须去掉,
+        // 否则新版 exe 以 Node 模式空转退出、界面根本不打开
+        const env={...process.env};delete env.ELECTRON_RUN_AS_NODE
+        spawn(exe,[],{detached:true,stdio:'ignore',cwd:cfg.installDir,env}).unref()
+      }else log('launch skipped, exe missing: '+exe)
     }catch(e){log('launch failed: '+e.message)}
   }
+  // 结构性守卫:helper 镜像若在安装目录或暂存新版目录内,改名替换必被
+  // Windows 挡住。此时不写 ready/result、不重启——前台还在运行,靠
+  // ready 超时报人话错误并保持旧版,绝不硬闯改名。
+  if(isPathInside(process.execPath,cfg.installDir)
+    ||isPathInside(process.execPath,cfg.newDir)){
+    log('helper inside install/staging dir, abort: '+process.execPath)
+    return {ok:false,helperInside:true,
+      message:'后台更新程序位置异常，已中止更新，旧版未改动，可重试'}
+  }
+  log('helper pid '+process.pid+' exe '+process.execPath+' cwd '+process.cwd())
   try{fs.mkdirSync(path.dirname(cfg.readyFile),{recursive:true})
     fs.writeFileSync(longPath(cfg.readyFile),'ready')}catch{}
   const pidAlive=pid=>{if(!pid||pid===process.pid)return false
     try{process.kill(pid,0);return true}catch(e){return e.code==='EPERM'}}
   try{
     log('wait pid '+cfg.pid+' mode='+(cfg.mode||'rename'))
+    // 前台收到 ready 后自行保存状态并退出(单实例锁随进程退出释放);
+    // 宽限期后仍未退,由后台 helper 关闭前台进程再替换,不无限等。
+    const graceDeadline=Date.now()+(cfg.closeGraceMs===undefined?20000:cfg.closeGraceMs)
+    while(pidAlive(cfg.pid)&&Date.now()<graceDeadline)await sleep(400)
+    if(pidAlive(cfg.pid)){
+      log('foreground still running, closing pid '+cfg.pid)
+      try{process.kill(cfg.pid)}catch(e){log('close foreground failed: '+e.message)}
+    }
     const deadline=Date.now()+(cfg.waitMs||90000)
     while(pidAlive(cfg.pid)&&Date.now()<deadline)await sleep(400)
+    if(!pidAlive(cfg.pid))log('foreground exited pid '+cfg.pid)
     await sleep(cfg.settleMs===undefined?800:cfg.settleMs)
     if(pidAlive(cfg.pid))
       throw Object.assign(Error('程序未能完全退出，已中止更新，旧版未改动，请完全退出后重试'),{human:true,keepRunning:true})
@@ -570,6 +647,6 @@ module.exports={REPO,RELEASES_URL,LATEST_URL,ATOM_URL,expandedAssetsUrl,
   apiReleaseByTagUrl,userAgent,parseLatestTag,parseAtomTags,parseExpandedAssets,
   classifyHttpError,classifyNetworkError,parseVersion,compareVersion,versionLabel,
   pickReleaseAsset,decideUpdate,decideFromTag,shouldShowDot,markSeen,
-  longPath,humanFsError,extractZip,preflightUpdate,applyUpdate,runApplyHelper,proxyFromEnv,
+  longPath,humanFsError,isPathInside,prepareHelper,extractZip,preflightUpdate,applyUpdate,runApplyHelper,proxyFromEnv,
   formatBytes,updatePhaseLabel,isUpdateActive,isUpdateCancellable,progressPercent,
   downloadToFile,hashFile}

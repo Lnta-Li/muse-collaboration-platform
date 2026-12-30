@@ -1,9 +1,18 @@
 ﻿# 多AI协作平台 免安装发行版打包脚本
-# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.7.14]
-param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = 'V1.7.14')
+# 用法: powershell -NoProfile -ExecutionPolicy Bypass -File 打包发行版.ps1 [-Version V1.7.32] [-OutputDir <目录> [-ZipName <文件名>]]
+# 版本号单一数据源是 desktop/package.json,不传 -Version 时读它;
+# 传 -Version 只改包内版本号(源码不动,如备高一版更新包供系统更新实测)。
+# 传 -OutputDir 时只把 zip 写到该目录,不动发行版目录、不要求程序退出。
+param([ValidatePattern('^V[0-9]+\.[0-9]+(?:\.[0-9]+)?$')][string]$Version = '',
+      [string]$OutputDir = '', [string]$ZipName = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $desktop = Join-Path $root 'desktop'
+if (-not $Version) {
+  $pkgVer = (Get-Content -LiteralPath (Join-Path $desktop 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+  if ($pkgVer -notmatch '^[0-9]+\.[0-9]+(?:\.[0-9]+)?$') { throw "desktop/package.json 版本号异常: $pkgVer" }
+  $Version = "V$pkgVer"
+}
 $dist = Join-Path $desktop 'node_modules\electron\dist'
 $date = Get-Date -Format 'yyyyMMdd'
 $name = '多AI协作平台'
@@ -18,7 +27,7 @@ function Confirm-ReleaseIdle {
     throw '请保存草稿并正常退出当前发行版后再更新。'
   }
 }
-Confirm-ReleaseIdle
+if (-not $OutputDir) { Confirm-ReleaseIdle }
 # 项目规则:只保留最终版本。构建暂存放系统临时目录,不进发行版目录,结束必清理。
 $tempRoot = $env:TEMP
 if (-not $tempRoot -or -not (Test-Path -LiteralPath $tempRoot)) { $tempRoot = [IO.Path]::GetTempPath() }
@@ -115,6 +124,20 @@ $managed = @(Get-ChildItem -LiteralPath $out -File -Recurse -Force | ForEach-Obj
 # 4. 压缩
 Compress-Archive -LiteralPath $out -DestinationPath $zip -CompressionLevel Optimal
 
+if ($OutputDir) {
+  # 只出 zip:不触碰发行版目录与正在运行的程序
+  New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
+  if (-not $ZipName) { $ZipName = "muse-collaboration-platform-v$($Version -replace '^V','')-win64.zip" }
+  $destZip = Join-Path $OutputDir $ZipName
+  if (Test-Path -LiteralPath $destZip) { Remove-Item -LiteralPath $destZip -Force }
+  Move-FileAny $zip $destZip
+  $zipMB = '{0:N1}' -f ((Get-Item -LiteralPath $destZip).Length / 1MB)
+  Write-Output "VERSION=$Version"
+  Write-Output "ZIP=$destZip"
+  Write-Output "ZIP_MB=$zipMB"
+  Write-Output "ZIP_SHA256=$((Get-FileHash -LiteralPath $destZip -Algorithm SHA256).Hash)"
+  return
+}
 # 固定目录只替换本脚本管理的发行文件，不清理未知文件。
 Confirm-ReleaseIdle
 if (Test-Path -LiteralPath $live) {
