@@ -35,7 +35,7 @@ async function main(){
   // 通用 V1.7.17:无成员卡片尺寸/快捷方式,有外观主题/关闭按钮动作/开机自启动
   const generalText=await p.evaluate(()=>document.querySelector('#settingsPage').textContent)
   assert(!generalText.includes('成员卡片尺寸')&&!generalText.includes('快捷方式'),'general old items removed')
-  for(const t of ['外观主题','关闭按钮动作','开机自启动','最小化到系统托盘','直接退出程序','跟随系统'])
+  for(const t of ['外观主题','关闭按钮动作','开机自启动','静默启动','最小化到系统托盘','直接退出程序','跟随系统'])
     assert(generalText.includes(t),'general has '+t)
   // 主题切换持久化:选深色 -> ui-state.json 落盘;再切回跟随系统
   await p.getByLabel('外观主题').selectOption('dark');await sleep(500)
@@ -44,15 +44,36 @@ async function main(){
   await p.getByLabel('外观主题').selectOption('system');await sleep(500)
   uiState=JSON.parse(fs.readFileSync(path.join(home,'ui-state.json'),'utf8'))
   assert.equal(uiState.settings.theme,'system','theme persisted back')
-  // 关闭按钮动作 + 开机自启动持久化(测试模式不碰真实登录项)
+  // 静默启动是开机自启动的子选项:自启动关时隐藏(默认关)
+  const silentVisible=()=>p.evaluate(()=>{const el=document.querySelector('[aria-label="静默启动"]')
+    if(!el)return false;const r=el.closest('.permRow');return !!r&&!r.hidden&&getComputedStyle(r).display!=='none'})
+  assert.equal(await silentVisible(),false,'silent row hidden when autoLaunch off')
+  // 关闭按钮动作 + 开机自启动 + 静默启动持久化(测试模式不碰真实登录项)
   await p.getByLabel('关闭按钮动作').selectOption('tray');await sleep(500)
   await p.getByLabel('开机自启动').click();await sleep(500)
+  assert.equal(await silentVisible(),true,'silent row visible when autoLaunch on')
+  // 静默行与开机自启动行左对齐:行左缘、文字左缘、左内边距一致,不缩进
+  const rowGeo=await p.evaluate(()=>{const row=l=>document.querySelector('[aria-label="'+l+'"]').closest('.permRow')
+    const a=row('开机自启动'),s=row('静默启动')
+    return {aLeft:a.getBoundingClientRect().left,sLeft:s.getBoundingClientRect().left,
+      aText:a.querySelector('.permText').getBoundingClientRect().left,
+      sText:s.querySelector('.permText').getBoundingClientRect().left,
+      aPad:getComputedStyle(a).paddingLeft,sPad:getComputedStyle(s).paddingLeft}})
+  assert(Math.abs(rowGeo.aLeft-rowGeo.sLeft)<0.5&&Math.abs(rowGeo.aText-rowGeo.sText)<0.5,
+    'silent row left-aligned with autoLaunch row '+JSON.stringify(rowGeo))
+  assert.equal(rowGeo.sPad,rowGeo.aPad,'silent row same left padding as autoLaunch row')
+  await p.getByLabel('静默启动').click();await sleep(500)
   uiState=JSON.parse(fs.readFileSync(path.join(home,'ui-state.json'),'utf8'))
   assert.equal(uiState.settings.closeAction,'tray','close action persisted')
   assert.equal(uiState.settings.autoLaunch,true,'autoLaunch persisted')
+  assert.equal(uiState.settings.silentStart,true,'silentStart persisted')
   await p.getByLabel('关闭按钮动作').selectOption('quit');await sleep(300)
   await p.getByLabel('开机自启动').click();await sleep(300)
-  console.log('PASS general settings persistence (theme/closeAction/autoLaunch)')
+  assert.equal(await silentVisible(),false,'silent row hidden again when autoLaunch off')
+  uiState=JSON.parse(fs.readFileSync(path.join(home,'ui-state.json'),'utf8'))
+  assert.equal(uiState.settings.autoLaunch,false,'autoLaunch off persisted')
+  assert.equal(uiState.settings.silentStart,true,'silentStart value retained while hidden')
+  console.log('PASS general settings persistence (theme/closeAction/autoLaunch/silentStart conditional)')
   // 成员账号:无文件白名单、无手动路径,空状态行存在
   await p.getByRole('button',{name:'成员账号'}).click();await sleep(800)
   const membersText=await p.evaluate(()=>document.querySelector('#settingsPage').textContent)

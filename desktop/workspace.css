@@ -191,6 +191,7 @@ input,select{display:block;background:var(--sheet);width:100%;border:1px solid v
 :is(#fields,#settingsPage)[data-section=permissions] .settingsEnd{display:none}
 :is(#fields,#settingsPage) .permTitle{margin:20px 0 2px;font-size:15px}
 :is(#fields,#settingsPage) .permRow{display:flex;align-items:center;gap:12px;border-top:1px solid var(--border);padding:9px 0}
+:is(#fields,#settingsPage) .permRow[hidden]{display:none}
 :is(#fields,#settingsPage) .permText{flex:1;min-width:0}
 :is(#fields,#settingsPage) .permText b{display:block;font-size:14px}
 :is(#fields,#settingsPage) .permText small{margin-top:0}
@@ -383,7 +384,9 @@ main:has(#settingsPage:not([hidden])){overflow:hidden}
 #settingsPage .settingsBack{margin-top:auto;min-height:38px;border-radius:10px;background:var(--paper);
  color:var(--text);font-weight:600;box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--border) 65%,transparent)}
 #settingsPage .settingsContent{overflow:auto;padding:34px 40px 48px;scrollbar-gutter:stable}
-#settingsPage .settingsContent>*{max-width:860px}
+/* 右侧内容固定最大宽并在整个右面板居中:标题/副标题/分组/卡片同为直接子元素,
+   一处 margin-inline:auto 统一居中;窄于 860px 时自动占满,不溢出。 */
+#settingsPage .settingsContent>*{max-width:860px;margin-inline:auto}
 #settingsPage .paneHead h2{font-size:26px;font-weight:650;letter-spacing:-.4px;padding-right:0}
 #settingsPage .paneHead{margin-bottom:24px}
 #settingsPage .group{background:var(--sheet);border-radius:12px;padding:4px 18px;

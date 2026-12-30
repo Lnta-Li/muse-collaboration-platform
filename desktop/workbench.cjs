@@ -1,5 +1,5 @@
 const {app,Notification,BrowserWindow,WebContentsView,ipcMain,dialog,clipboard,shell,screen,session,Tray,Menu,nativeImage,net}=require('electron')
-const {normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist}=require('./app-settings.cjs')
+const {normalizeGeneral,setGeneral,cleanWhitelist,unionWhitelist,loginItemArgs,shouldStartHidden}=require('./app-settings.cjs')
 const updater=require('./updater.cjs')
 const {popup,warmup:warmupMenu,setTheme:setMenuTheme}=require('./menu.cjs')
 const {nativeTheme,safeStorage}=require('electron')
@@ -39,6 +39,9 @@ const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
 const members=new Map(),views=new Map(),sources=new Map()
 let db,win,active,activeId=null,closing=false,vault,signing=false,relay=null,tray=null,quitting=false
+// 主窗口尚未建好时收到的打开请求(托盘点击/二次启动)先记下,建好后补呈现;
+// 静默启动时最大化也延后到首次呈现,避免隐藏窗口被 maximize 带出来。
+let pendingPresent=false,pendingMaximize=false
 // 上次关闭状态：打开的标签及顺序、激活标签、协作中心模式、各标签页面、窗口位置
 const stateFile=path.join(home,'ui-state.json')
 let ui={opened:[],activeId:null,mode:false,urls:{},window:null,settings:normalizeGeneral(null),fileWhitelist:null}
@@ -49,6 +52,9 @@ try{
   urls:saved.urls&&typeof saved.urls==='object'?saved.urls:{}}
 }catch{}
 ui.settings=normalizeGeneral(ui.settings)
+// 静默启动只认开机自启动登录项带的参数(--silent)+开关开着;手动打开无参数,
+// 即使开关开着也正常显示窗口。判定在建窗前定型,全程只算一次。
+const silentLaunch=shouldStartHidden(process.argv,ui.settings)
 // fileWhitelist 为 null 表示尚未迁移(旧版按成员存);迁移在账号库读入后做并集。
 if(Array.isArray(ui.fileWhitelist))ui.fileWhitelist=cleanWhitelist(ui.fileWhitelist)
 else ui.fileWhitelist=null
@@ -62,15 +68,24 @@ function saveUi(now=false){
  if(now){clearTimeout(uiTimer);write();return}
  if(!uiTimer)uiTimer=setTimeout(write,400)
 }
-// ===== 通用设置:外观主题 / 关闭按钮动作 / 开机自启动(持久化在 ui-state.json)=====
-function loginItemOptions(){
- return {path:process.execPath,args:app.isPackaged?[]:[path.join(__dirname,'workbench.cjs')]}
+// ===== 通用设置:外观主题 / 关闭按钮动作 / 开机自启动 / 静默启动(持久化在 ui-state.json)=====
+// 登录项参数随静默启动开关走:开着带 --silent,关掉不带。查询时两种参数
+// 都要认(旧版登录项无参数、开关刚切换未同步时都算已自启),否则会误报关闭。
+function loginItemOptions(silent=ui.settings.silentStart){
+ return {path:process.execPath,
+  args:loginItemArgs(app.isPackaged?[]:[path.join(__dirname,'workbench.cjs')],silent)}
+}
+function autoLaunchEnabled(){
+ if(test)return ui.settings.autoLaunch
+ try{
+  return !!app.getLoginItemSettings(loginItemOptions(true)).openAtLogin
+   ||!!app.getLoginItemSettings(loginItemOptions(false)).openAtLogin
+ }catch{return ui.settings.autoLaunch}
 }
 function generalState(){
- let autoLaunch=ui.settings.autoLaunch
  // 非测试时以 Windows 登录项实际状态为准(用户在系统设置里改过也如实显示,不覆盖其选择)。
- if(!test){try{autoLaunch=!!app.getLoginItemSettings(loginItemOptions()).openAtLogin}catch{}}
- return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,autoLaunch,
+ return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,
+  autoLaunch:autoLaunchEnabled(),silentStart:ui.settings.silentStart,
   floatCorner:ui.settings.floatCorner}
 }
 function applyTheme(){
@@ -88,6 +103,22 @@ function applyTheme(){
 function applyAutoLaunch(value){
  if(test)return // 隔离测试不碰真实登录项
  app.setLoginItemSettings({openAtLogin:!!value,...loginItemOptions()})
+}
+// 静默启动开关切换:自启动已开时立刻把登录项参数同步成新状态;
+// 自启动没开时只记开关,下次打开自启动时按开关带参数,不擅自创建登录项。
+function applySilentStart(){
+ if(test)return
+ if(autoLaunchEnabled())app.setLoginItemSettings({openAtLogin:true,...loginItemOptions()})
+}
+// 启动时自愈:登录项已存在但参数与当前静默开关不一致(旧版升级、开关在
+// 程序外被改等)时同步参数;登录项不存在则不创建,尊重用户在系统里的选择。
+function syncLoginItemArgs(){
+ if(test)return
+ try{
+  const desired=!!app.getLoginItemSettings(loginItemOptions()).openAtLogin
+  if(!desired&&autoLaunchEnabled())
+   app.setLoginItemSettings({openAtLogin:true,...loginItemOptions()})
+ }catch(e){logCrash('syncLoginItemArgs',e)}
 }
 function quitApp(){quitting=true;presentMain();app.quit()}
 // ===== 检查更新:GitHub Releases 核对,蓝点只提示一次,下载覆盖更新 =====
@@ -398,20 +429,29 @@ function installUpdate(){
  runUpdateJob(d).catch(e=>logCrash('updateJob',e))
  return {ok:true,started:true,message:'开始下载 '+d.latest+'，可继续使用程序',...updateState()}
 }
+// 托盘图标与程序同生命周期:启动就创建,前台/后台/静默启动全程常驻,
+// 只在真正退出(will-quit)时销毁。旧版只在点关闭按钮隐藏时才创建,
+// 导致程序刚打开时右下角没有图标,点一次关闭才出现。
 function ensureTray(){
  if(tray&&!tray.isDestroyed())return tray
- let icon=nativeImage.createFromPath(path.join(__dirname,'assets','icon.png'))
- if(!icon.isEmpty())icon=icon.resize({width:32,height:32})
- tray=new Tray(icon.isEmpty()?path.join(__dirname,'assets','icon.png'):icon)
- tray.setToolTip('多AI协作平台')
- tray.setContextMenu(Menu.buildFromTemplate([
-   {label:'打开多AI协作平台',click:()=>presentMain()},
-   {type:'separator'},
-   {label:'退出',click:()=>quitApp()}
- ]))
- tray.on('click',()=>presentMain())
- tray.on('double-click',()=>presentMain())
+ try{
+  let icon=nativeImage.createFromPath(path.join(__dirname,'assets','icon.png'))
+  if(!icon.isEmpty())icon=icon.resize({width:32,height:32})
+  tray=new Tray(icon.isEmpty()?path.join(__dirname,'assets','icon.png'):icon)
+  tray.setToolTip('多AI协作平台')
+  tray.setContextMenu(Menu.buildFromTemplate([
+    {label:'打开多AI协作平台',click:()=>presentMain()},
+    {type:'separator'},
+    {label:'退出',click:()=>quitApp()}
+  ]))
+  tray.on('click',()=>presentMain())
+  tray.on('double-click',()=>presentMain())
+ }catch(e){logCrash('ensureTray',e);tray=null}
  return tray
+}
+function destroyTray(){
+ try{if(tray&&!tray.isDestroyed())tray.destroy()}catch{}
+ tray=null
 }
 function museUrl(u){
  try{
@@ -428,7 +468,7 @@ function captureUi(){
    const u=museUrl(v.webContents.getURL())
    if(u)ui.urls[id]=u
  }
- if(win&&!win.isDestroyed())ui.window={...win.getBounds(),maximized:win.isMaximized()}
+ if(win&&!win.isDestroyed())ui.window={...win.getBounds(),maximized:win.isMaximized()||pendingMaximize}
 }
 const {Downloads}=require('./downloads.cjs')
 const {AccountAlerts}=require('./alerts.cjs')
@@ -447,9 +487,11 @@ function updateDownloads(event){
  },180)
 }
 function presentMain(){
- if(!win||win.isDestroyed())return
+ if(!win||win.isDestroyed()){pendingPresent=true;return}
+ pendingPresent=false
  if(win.isMinimized())win.restore()
  win.show();try{win.moveTop()}catch{};win.focus()
+ if(pendingMaximize){pendingMaximize=false;win.maximize()}
 }
 function activateMember(id){
  if(closing||!win||win.isDestroyed()||!members.has(id)||members.get(id).hidden)return
@@ -809,6 +851,7 @@ async function handle(d){
    saveUi(true)
    if(d.key==='theme')applyTheme()
    if(d.key==='autoLaunch')applyAutoLaunch(ui.settings.autoLaunch)
+   if(d.key==='silentStart')applySilentStart()
    return generalState()
  }
  // 文件白名单:全局一份,对所有成员生效。
@@ -2197,8 +2240,11 @@ function listAutomationTabs(m){
  return out
 }
 const colors=()=>nativeTheme.shouldUseDarkColors?{color:'#17171a',symbolColor:'#eef0fa'}:{color:'#fcfcfc',symbolColor:'#33374b'}
-app.on('second-instance',()=>{if(win&&!win.isDestroyed()){if(win.isMinimized())win.restore();win.show();try{win.moveTop()}catch{}win.focus()}})
+// 二次启动(再次双击图标/快捷方式)永远把已有窗口带出来,包括静默启动隐藏时。
+app.on('second-instance',()=>presentMain())
 app.whenReady().then(async()=>{
+ ensureTray() // 托盘先于主窗口常驻,静默启动时它是唯一的入口
+ syncLoginItemArgs()
  let downloadsBase
  try{downloadsBase=app.getPath('downloads')}catch{downloadsBase=path.join(home,'Downloads');fs.mkdirSync(downloadsBase,{recursive:true})}
  downloads=new Downloads(home,downloadsBase,{dialog,shell},updateDownloads)
@@ -2252,9 +2298,9 @@ app.whenReady().then(async()=>{
  const wb=ui.window&&[ui.window.x,ui.window.y,ui.window.width,ui.window.height].every(Number.isFinite)
    ?{x:Math.round(ui.window.x),y:Math.round(ui.window.y),width:Math.max(580,Math.round(ui.window.width)),height:Math.max(530,Math.round(ui.window.height))}:{}
  applyTheme()
- win=new BrowserWindow({width:1360,height:900,...wb,skipTaskbar:false,focusable:true,minimizable:true,maximizable:true,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
+ win=new BrowserWindow({width:1360,height:900,...wb,show:!silentLaunch,skipTaskbar:false,focusable:true,minimizable:true,maximizable:true,minWidth:580,minHeight:530,titleBarStyle:'hidden',titleBarOverlay:{height:42,...colors()},title:'Muse 协作工作台',icon:path.join(__dirname,'assets','app.ico'),
     webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
- if(ui.window?.maximized)win.maximize()
+ if(ui.window?.maximized){if(silentLaunch)pendingMaximize=true;else win.maximize()}
  nativeTheme.on('updated',()=>{
    if(closing)return
    if(win&&!win.isDestroyed())win.setTitleBarOverlay(colors())
@@ -2287,6 +2333,7 @@ app.whenReady().then(async()=>{
    try{return await handle(d)}catch{return {error:true}}
  })
  await win.loadURL(url)
+ if(pendingPresent)presentMain()
  notify('',{appVersion:app.getVersion()})
  pushUpdateState()
  // 启动空闲时自动检查一次更新(不阻塞启动;测试模式不联网)
@@ -2294,4 +2341,7 @@ app.whenReady().then(async()=>{
  if(!test){setTimeout(schedule,3000);setInterval(schedule,60000)}
 }).catch(()=>{dialog.showErrorBox('协作工作台','启动失败。请检查账号库和本地环境，原始数据已保留。');app.quit()})
 app.on('before-quit',()=>{captureUi();saveUi(true)})
+// will-quit 在所有窗口关闭、退出已成定局时才触发;before-quit 时退出可能被
+// 下载确认框取消,那时销毁托盘会让还在运行的程序失去图标。
+app.on('will-quit',()=>destroyTray())
 app.on('window-all-closed',()=>app.quit())

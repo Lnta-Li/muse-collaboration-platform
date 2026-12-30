@@ -497,7 +497,7 @@ const SETTINGS_ICONS={
 }
 async function generalPanel(){
  paneHead('通用','协作中心的外观、窗口与启动选项。')
- const state=await call('generalSettings').catch(()=>({theme:'system',closeAction:'quit',autoLaunch:false}))
+ const state=await call('generalSettings').catch(()=>({theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false}))
  const selectRow=(box,label,desc,options,value,save)=>{
    const row=node(box,'div','','permRow')
    const text=node(row,'div','','permText')
@@ -523,9 +523,22 @@ async function generalPanel(){
    [['tray','最小化到系统托盘'],['quit','直接退出程序']],state.closeAction,
    closeAction=>call('generalSetting',{key:'closeAction',value:closeAction}))
  const startBox=group('启动')
+ // 静默启动随开机自启动显隐:自启动开着才显示,关掉即隐藏(开关值保留,
+ // 重新打开自启动时按原值生效)。两行左对齐、同内边距,不做缩进层级。
+ // 显隐随开关即时变化,保存失败则回滚显隐。
+ let silentRow=null
  const auto=switchRow('autoLaunch','开机自启动','登录 Windows 后自动打开多AI协作平台。',!!state.autoLaunch,
-   value=>call('generalSetting',{key:'autoLaunch',value}))
+   async value=>{
+     if(silentRow)silentRow.hidden=!value
+     try{await call('generalSetting',{key:'autoLaunch',value})}
+     catch(e){if(silentRow)silentRow.hidden=value;throw e}
+   })
  startBox.append(auto.parentElement)
+ const silent=switchRow('silentStart','静默启动','开机自启动时不打开窗口，只在右下角系统托盘运行，点托盘图标可打开；手动打开程序时正常显示窗口。',!!state.silentStart,
+   value=>call('generalSetting',{key:'silentStart',value}))
+ silentRow=silent.parentElement
+ silentRow.hidden=!state.autoLaunch
+ startBox.append(silentRow)
 }
 async function aboutPanel(){
  paneHead('关于','多AI协作平台')
