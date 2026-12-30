@@ -336,7 +336,7 @@ async function relayPanel(embedded){
  rowAction(serverBtns,'保存并连接',async()=>{
    const r=await call('relaySave',{url:url.value.trim(),token:token.value,enabled:enabledRow.checked})
    if(!r.ok)return fail(r.message||'保存失败，请检查输入。')
-   notice(r.installReady?'中继配置已保存':'中继配置已保存，连接成功后即可复制安装口令')
+   notice(r.installReady?'中继配置已保存':'中继配置已保存，连接成功后即可复制安装包')
    await back()
  },'primaryBtn')
  rowAction(serverBtns,'测试连接',async()=>{
@@ -359,16 +359,28 @@ async function relayPanel(embedded){
  const installRow=node(controlBox,'div','','permRow installRow')
  const installText=node(installRow,'div','','permText')
  node(installText,'b','浏览器控制技能安装')
- node(installText,'small','复制安装口令后，粘贴到 Muse 对话框发送即可完成安装，安装后 Muse 就能操作内建浏览器。不需要选择成员，也不需要另外生成令牌；不想安装时不用复制，不影响其他功能。口令只含一次性配对码（10 分钟内有效、只能使用一次），不含长期凭据；请在有效期内粘贴发送，不要转发给他人。')
- const copyBtn=rowAction(installRow,'复制安装口令',async()=>{
+ node(installText,'small','点「复制安装包」后，去 Muse 对话框粘贴发送，Muse 解压即可自动完成安装并操作内建浏览器。不需要选择成员，也不需要填令牌；不想安装时不用复制，不影响其他功能。安装包内含一次性配对码（10 分钟内有效、只能使用一次），请在有效期内粘贴发送，不要转发给他人。粘贴没反应时可用下方兜底：打开文件夹拖拽，或复制文本口令。')
+ const copyBtn=rowAction(installRow,'复制安装包',async()=>{
    copyBtn.disabled=true
    try{
-     const r=await call('relayCopyInstallCommand')
+     const r=await call('relayCopyInstallPackage')
      if(!r.ok)return notice(r.message||'复制失败，请先保存中继服务器配置并确认连接正常')
-     notice('安装口令已复制，去 Muse 对话框粘贴发送即可使用')
+     notice('安装包已复制，去 Muse 对话框粘贴发送即可安装')
    }catch{notice('复制失败，请先保存中继服务器配置并确认连接正常')}
    finally{copyBtn.disabled=false}
  },'primaryBtn installCopyBtn')
+ const fallbackRow=node(controlBox,'div','','permRow')
+ const fallbackText=node(fallbackRow,'div','','permText')
+ node(fallbackText,'small','兜底方式')
+ rowAction(fallbackRow,'打开文件夹',async()=>{
+   const r=await call('relayOpenInstallFolder')
+   if(!r.ok)notice(r.message||'打开失败，请先保存中继服务器配置')
+ })
+ rowAction(fallbackRow,'复制文本口令',async()=>{
+   const r=await call('relayCopyInstallCommand')
+   if(!r.ok)return notice(r.message||'复制失败，请先保存中继服务器配置并确认连接正常')
+   notice('安装口令已复制，去 Muse 对话框粘贴发送即可使用')
+ })
  // 4. AI可访问文件白名单:全局一份,对所有成员生效(不再按成员分别设置)。
  const wlBox=group('AI可访问文件白名单','AI 自动化上传文件时，只允许读取下列文件夹内的文件，对所有成员生效。发布动作默认拦截、停在发布前等本人确认；操作写入本机日志。')
  const paintWl=list=>{

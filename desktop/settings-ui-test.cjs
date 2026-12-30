@@ -131,9 +131,11 @@ async function main(){
   assert.deepEqual(groupTitles,['连接状态','中继服务器配置','浏览器控制','AI可访问文件白名单','悬浮小窗'],
     'relay settings order: '+JSON.stringify(groupTitles))
   assert.equal(await p.locator('#settingsPage .installRow').count(),1,'single install row')
-  assert.equal(await p.getByRole('button',{name:'复制安装口令'}).count(),1,'single copy install command button')
+  assert.equal(await p.getByRole('button',{name:'复制安装包'}).count(),1,'single copy install package button')
+  assert.equal(await p.getByRole('button',{name:'打开文件夹'}).count(),1,'open folder fallback button')
+  assert.equal(await p.getByRole('button',{name:'复制文本口令'}).count(),1,'copy text command fallback button')
   assert(relayText.includes('浏览器控制技能安装'),'install row label')
-  assert(relayText.includes('一次性配对码')&&relayText.includes('不含长期凭据'),
+  assert(relayText.includes('一次性配对码')&&relayText.includes('只能使用一次'),
     'install row explains one-time pairing code without long-term credential')
   for(const t of ['浏览器控制令牌','成员安装配置指令','声音与悬浮小窗','标签静音','服务器令牌管理','创建新令牌','设备名称/ID','设备标识','主人','朋友'])
     assert(!relayText.includes(t),'relay panel must not contain: '+t)
@@ -155,7 +157,7 @@ async function main(){
     assert(boxGeo[k].centerDelta<1.5,k+' box text vertically centered: '+JSON.stringify(boxGeo))}
   console.log('PASS single-line boxes unified height',JSON.stringify(boxGeo))
   // 未配置时点复制:底部 toast 提示先保存中继服务器配置,不复制空口令
-  await p.getByRole('button',{name:'复制安装口令'}).click();await sleep(600)
+  await p.getByRole('button',{name:'复制安装包'}).click();await sleep(600)
   let toast=await p.evaluate(()=>{const el=document.querySelector('#notice');const r=el.getBoundingClientRect()
     return {text:el.textContent,top:r.top,bottom:r.bottom,innerH:innerHeight,pos:getComputedStyle(el).position}})
   assert(toast.text.includes('请先保存中继服务器配置'),'unconfigured copy toast: '+JSON.stringify(toast))
@@ -189,26 +191,43 @@ async function main(){
   const titleRects=await p.evaluate(()=>[...document.querySelectorAll('#settingsPage .groupTitle')]
     .map(e=>{const r=e.getBoundingClientRect();return {t:e.textContent.trim(),top:Math.round(r.top),bottom:Math.round(r.bottom)}}))
   console.log('GROUP_RECTS',JSON.stringify(titleRects))
-  // 复制安装口令:底部 toast 提示去 Muse 对话框粘贴
-  const copyBtn=p.getByRole('button',{name:'复制安装口令'})
+  // 复制安装包:生成带新鲜配对码的 zip 并复制文件到剪贴板,底部 toast 提示
+  const copyBtn=p.getByRole('button',{name:'复制安装包'})
   await copyBtn.scrollIntoViewIfNeeded();await sleep(300)
-  await copyBtn.click();await sleep(700)
+  await copyBtn.click();await sleep(1200)
   toast=await p.evaluate(()=>{const el=document.querySelector('#notice');const r=el.getBoundingClientRect()
     return {text:el.textContent,top:r.top,bottom:r.bottom,innerH:innerHeight,pos:getComputedStyle(el).position}})
   console.log('COPY_TOAST',JSON.stringify(toast))
-  assert(toast.text.includes('安装口令已复制')&&toast.text.includes('Muse 对话框粘贴'),
+  assert(toast.text.includes('安装包已复制')&&toast.text.includes('Muse 对话框粘贴'),
     'copy success toast: '+JSON.stringify(toast))
   assert(toast.pos==='fixed'&&toast.bottom>toast.innerH-90&&toast.top>toast.innerH/2,
     'copy toast pinned to bottom: '+JSON.stringify(toast))
-  await p.screenshot({path:path.join(shotDir,'06-复制安装口令-底部提示.png')})
+  await p.screenshot({path:path.join(shotDir,'06-复制安装包-底部提示.png')})
+  // 安装包 zip 本体:五件套齐全,pairing.json 带中继地址+新鲜配对码,不含令牌
+  const zipPath=path.join(home,'install-packages','browser-control-install.zip')
+  assert(fs.existsSync(zipPath),'install package zip created: '+zipPath)
+  const zipText=fs.readFileSync(zipPath).toString('utf8')
+  for(const name of ['browser-control/README.md','browser-control/SKILL.md','browser-control/skill.yaml','browser-control/bin/browser_control.py','browser-control/pairing.json'])
+    assert(zipText.includes(name),'install package contains '+name)
+  assert(zipText.includes(relayUrl),'pairing.json carries relay url')
+  assert(!zipText.includes('dev-test-token')&&!zipText.includes('ctl-test-token'),'install package carries no token')
+  const zipPairCode=(zipText.match(/"pairing_code":\s*"(pair_[A-Za-z0-9_-]{40,})"/)||[])[1]
+  assert.ok(zipPairCode,'pairing.json carries pairing code')
+  console.log('PASS install package zip complete (template + pairing.json, no token)')
+  // 打开文件夹兜底:返回已生成的 zip 路径(隔离环境不验 Explorer 窗口)
+  const openFolder=await p.evaluate(async()=>desk.command({op:'relayOpenInstallFolder'}))
+  assert(openFolder.ok&&openFolder.path===zipPath,'open folder fallback returns zip path: '+JSON.stringify(openFolder))
+  console.log('PASS open folder fallback returns install package path')
+  // 复制文本口令兜底:剪贴板文本口令带另一枚新鲜配对码
+  await p.getByRole('button',{name:'复制文本口令'}).click();await sleep(700)
   // 验收:剪贴板口令只含中继地址+一次性配对码+安装说明,绝不含长期
   // 凭据/服务器令牌;兑换一次拿到安装凭据,第二次兑换必失败,兑换凭据
   // 能实际控制内建浏览器(help/open/state/click 往返)
   const clip=await electron.evaluate(({clipboard})=>clipboard.readText())
-  const pairCode=(clip.match(/一次性配对码:(pair_[A-Za-z0-9_-]{40,})/)||[])[1]
+  const pairCode=(clip.match(/临时配对码:(pair_[A-Za-z0-9_-]{40,})/)||[])[1]
   assert.ok(pairCode,'install command carries one-time pairing code')
-  for(const t of [relayUrl,'/pairing/redeem','只能兑换一次','x-relay-token','collab-browser-control',
-    'custom_header:x-relay-token','{"action":"help"}','allowSend:true','AI可访问文件白名单','MAIN'])
+  for(const t of [relayUrl,'/pairing/redeem','只能用一次','x-relay-token','collab_browser_control',
+    '--pair','{"action":"help"}','credential.json'])
     assert.ok(clip.includes(t),'install command contains: '+t)
   assert(!clip.includes('dev-test-token'),'install command must not contain server/device token')
   assert(!clip.includes('ctl-test-token'),'install command must not contain controller credential')

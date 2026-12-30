@@ -1,0 +1,5 @@
+name: "collab_browser_control"
+title: "多AI协作平台浏览器控制"
+description: "经中继操作多AI协作平台内建浏览器中指定成员身份的窗口与标签，含文件白名单、发送授权与人机验证停下规则。"
+category: "Work and knowledge"
+include_in_prompt: true

@@ -14,6 +14,22 @@ const winPolicy=require('./window-policy.cjs')
 const {signIn}=require('./signin.cjs')
 const fs=require('node:fs'),path=require('node:path')
 const {pathToFileURL}=require('node:url')
+
+// 把文件复制到 Windows 剪贴板(CF_HDROP):Electron clipboard 不支持文件,
+// 用 PowerShell WinForms SetFileDropList。路径经环境变量传,不拼命令。
+function copyFileToClipboard(filePath){
+  return new Promise((resolve,reject)=>{
+    const ps=spawn('powershell.exe',['-NoProfile','-STA','-Command',
+      "Add-Type -AssemblyName System.Windows.Forms;"+
+      "$c=New-Object System.Collections.Specialized.StringCollection;"+
+      "[void]$c.Add($env:COLLAB_CLIP_FILE);"+
+      "[System.Windows.Forms.Clipboard]::SetFileDropList($c)"],
+      {env:{...process.env,COLLAB_CLIP_FILE:filePath},windowsHide:true})
+    let err='';ps.stderr.on('data',d=>err+=d)
+    ps.on('error',reject)
+    ps.on('close',code=>code===0?resolve():reject(Error('复制文件到剪贴板失败: '+err.slice(0,200))))
+  })
+}
 const test=process.argv.includes('--ui-test')
 const home=test?process.env.LAB_HOME:path.join(
  process.env.LOCALAPPDATA||path.join(app.getPath('appData'),'..','Local'),
@@ -1020,10 +1036,20 @@ async function handle(d){
     // 进程;不区分账户、不选成员,成员名单只作身份目录随口令带上,
     // 供 Muse 认领自己的成员编号。中继过旧时报错,不回退旧口令。
     if(d.op==='relayCopyInstallCommand'){
-      const roster=[...members.values()].filter(m=>!m.hidden)
-        .map(m=>({code:m.code,name:displayName(m)}))
-      clipboard.writeText(await relay.installCommand(roster))
+      clipboard.writeText(await relay.installCommand())
       return {ok:true}
+    }
+    // 复制安装包:生成带新鲜配对码的 zip,把文件本身复制到剪贴板
+    // (CF_HDROP),用户粘贴到 Muse 对话框即附件发送。
+    if(d.op==='relayCopyInstallPackage'){
+      const zipPath=await relay.createInstallPackage()
+      await copyFileToClipboard(zipPath)
+      return {ok:true,path:zipPath}
+    }
+    if(d.op==='relayOpenInstallFolder'){
+      const zipPath=relay.lastInstallPackage||await relay.createInstallPackage()
+      shell.showItemInFolder(zipPath)
+      return {ok:true,path:zipPath}
     }
   }catch(e){return {ok:false,message:String(e.message||e)}}
  }

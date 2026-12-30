@@ -75,6 +75,15 @@ foreach ($f in $files) {
   Copy-Item -LiteralPath $src -Destination $app -Force
 }
 Copy-Item -LiteralPath (Join-Path $desktop 'assets') -Destination $app -Recurse -Force
+# 浏览器控制安装包模板:复制安装包功能运行时从 resources/app/install/browser-control 读取,缺一文件即打包失败
+$installTpl = Join-Path $desktop 'install\browser-control'
+foreach ($f in @('README.md','SKILL.md','skill.yaml','bin\browser_control.py')) {
+  if (-not (Test-Path -LiteralPath (Join-Path $installTpl $f))) { throw "缺安装包模板文件: $f (desktop/install/browser-control)" }
+}
+Copy-Item -LiteralPath (Join-Path $desktop 'install') -Destination $app -Recurse -Force
+foreach ($f in @('README.md','SKILL.md','skill.yaml','bin\browser_control.py')) {
+  if (-not (Test-Path -LiteralPath (Join-Path $app "install\browser-control\$f"))) { throw "发行包缺安装包模板: install/browser-control/$f" }
+}
 # 运行时引用完整性:resources/app 内每个相对 require/preload 引用都必须存在
 foreach ($srcFile in Get-ChildItem -LiteralPath $app -File -Include *.cjs,*.js) {
   $text = Get-Content -LiteralPath $srcFile.FullName -Raw -Encoding UTF8

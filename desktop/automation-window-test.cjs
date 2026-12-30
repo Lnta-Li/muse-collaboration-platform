@@ -1525,8 +1525,10 @@ async function updateJobTests(){
  // 策略 Restricted/杀毒拦脚本在不同设备上都会翻车),中文+空格路径、
  // 同卷改名换入、跨卷拷贝、占用重试、失败回退、结果首启明说。
  const updSrc=fs2.readFileSync(path2.join(__dirname,'updater.cjs'),'utf8')
- assert.ok(!/powershell\.exe|EncodedCommand|Move-Item/.test(updSrc+wb),
-  'no PowerShell in update chain')
+ // 更新链(updater.cjs)彻底不用 PowerShell;workbench 里唯一一处 powershell.exe 是复制安装包的 CF_HDROP 剪贴板(WinForms SetFileDropList),与更新无关,但只允许这一处。
+  assert.ok(!/powershell\.exe|EncodedCommand|Move-Item/.test(updSrc),'no PowerShell in update chain')
+  assert.equal((wb.match(/powershell\.exe/g)||[]).length,1,'only clipboard CF_HDROP uses powershell.exe in workbench')
+  assert.ok(wb.includes('SetFileDropList'),'clipboard file drop wired')
  assert.ok(wb.includes('ELECTRON_RUN_AS_NODE'),'helper runs via own exe as node')
  assert.ok(wb.includes('extractZip')&&wb.includes('preflightUpdate'),
   'native extract + preflight wired')
@@ -1658,7 +1660,7 @@ async function updateJobTests(){
  const relayPart34=settings.slice(settings.indexOf('async function relayPanel'),settings.indexOf('async function permissionsPanel'))
  assert.ok(!settings.includes('设备名称/ID')&&!settings.includes('设备标识'),
    'no device id field')
- for(const t of ['连接状态','中继服务器配置','浏览器控制','浏览器控制技能安装','复制安装口令','AI可访问文件白名单','悬浮小窗','服务器地址','服务器令牌'])
+ for(const t of ['连接状态','中继服务器配置','浏览器控制','浏览器控制技能安装','复制安装包','打开文件夹','复制文本口令','AI可访问文件白名单','悬浮小窗','服务器地址','服务器令牌'])
   assert.ok(relayPart34.includes(t),'relay panel sections: '+t)
  for(const t of ['浏览器控制令牌','成员安装配置指令',"choose('选择成员'",'memberSel','声音与悬浮小窗','标签静音','relayCopyToken','relayRotateToken','tokenRow'])
   assert.ok(!relayPart34.includes(t),'simplified relay panel must not contain: '+t)
@@ -1688,19 +1690,19 @@ async function updateJobTests(){
   const order=['连接状态','中继服务器配置','浏览器控制','AI可访问文件白名单','悬浮小窗']
     .map(t=>relayPart.indexOf("group('"+t+"'"))
   assert.ok(order.every((v,i)=>v>=0&&(i===0||v>order[i-1])),'relay panel group order '+JSON.stringify(order))
-  assert.equal((relayPart.match(/rowAction\(installRow,'复制安装口令'/g)||[]).length,1,'exactly one copy install command button')
-  assert.ok(relayPart.includes("notice('安装口令已复制，去 Muse 对话框粘贴发送即可使用')"),'copy toast wording')
+  assert.equal((relayPart.match(/rowAction\(installRow,'复制安装包'/g)||[]).length,1,'exactly one copy install package button')
+   assert.equal((relayPart.match(/rowAction\(fallbackRow,'(打开文件夹|复制文本口令)'/g)||[]).length,2,'two fallback buttons')
+  assert.ok(relayPart.includes("notice('安装包已复制，去 Muse 对话框粘贴发送即可安装')"),'copy package toast wording')
   const {RelayClient,buildInstallCommand}=require('./relay-client.cjs')
   const pairCode='pair_'+'A'.repeat(43)
   const cmd=buildInstallCommand({url:'https://relay.example.com/collab-relay',pairingCode:pairCode,
     members:[{code:'MAIN',name:'小娜'},{code:'B',name:'成员B'}]})
-  for(const t of ['https://relay.example.com/collab-relay',pairCode,'一次性配对码','10 分钟','只能兑换一次',
-    '/pairing/redeem','x-relay-token','relay.example.com','安全连接器存储','不要在聊天里回显',
-    'collab-browser-control','custom_header:x-relay-token','MAIN(小娜)','{"action":"help"}','allowSend:true','AI可访问文件白名单'])
+  for(const t of ['https://relay.example.com/collab-relay',pairCode,'临时配对码','10分钟','只能用一次','不要转发',
+    '/pairing/redeem','x-relay-token','collab_browser_control','--pair','{"action":"help"}','credential.json'])
     assert.ok(cmd.includes(t),'install command contains: '+t)
   assert.ok(!cmd.includes('浏览器控制凭据:'),'install command carries no long-term credential line')
-  assert.ok(relayPart.includes('一次性配对码')&&relayPart.includes('不含长期凭据'),
-    'settings row explains one-time pairing code, no long-term credential')
+  assert.ok(relayPart.includes('一次性配对码')&&relayPart.includes('只能使用一次')&&relayPart.includes('10 分钟'),
+    'settings row explains one-time pairing code')
   const safe={isEncryptionAvailable:()=>true,
     encryptString:v=>Buffer.from(v,'utf8'),decryptString:b=>Buffer.from(b).toString('utf8')}
   const realFetch=global.fetch
@@ -1734,6 +1736,13 @@ async function updateJobTests(){
    assert.ok(/^[0-9a-f]{64}$/.test(cred),'internal credential auto-provisioned')
    assert.ok(!cmd1.includes(cred),'install command must not contain long-term credential')
    assert.ok(!cmd1.includes('server-token'),'install command must not contain server/device token')
+    const zipPath=await c1.createInstallPackage()
+    assert.equal(pairingCount,2,'install package requests fresh pairing code')
+    const zipBuf=fs2.readFileSync(zipPath),zipText=zipBuf.toString('utf8')
+    for(const name of ['browser-control/README.md','browser-control/SKILL.md','browser-control/skill.yaml','browser-control/bin/browser_control.py','browser-control/pairing.json'])
+      assert.ok(zipText.includes(name),'install package contains '+name)
+    assert.ok(zipText.includes(pairCode)&&zipText.includes('https://relay.example.com'),'pairing.json carries relay url + pairing code')
+    assert.ok(!zipText.includes('server-token'),'install package must not contain server token')
    assert.equal(crypto.createHash('sha256').update(cred).digest('hex'),rotateHash,
      'relay only received credential hash')
    const ctlFile=JSON.parse(fs2.readFileSync(path2.join(home1,'controller.json'),'utf8'))
@@ -1760,7 +1769,7 @@ async function updateJobTests(){
    assert.equal(c2.config.controlTokens.members.MAIN,'legacy-main-cred','legacy member token retained')
    // 旧中继无配对码接口:明确报错,绝不回退含长期凭据明文的旧口令
    pairingMode='old-relay'
-   await assert.rejects(()=>c2.installCommand([]),/中继服务器版本过旧.*一次性配对码.*不会改发含长期凭据的旧口令/,
+   await assert.rejects(()=>c2.installCommand([]),/中继服务器版本过旧/,
      'old relay gives clear error, no plaintext fallback')
    pairingMode='ok'
    c2.stop()
