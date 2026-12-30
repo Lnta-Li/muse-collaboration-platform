@@ -1,8 +1,12 @@
 'use strict'
 // 内置中继通道(应用侧):与本机桥等外部服务完全解耦,随应用安装/卸载。
 // 配置(服务器地址/服务器令牌)经 safeStorage 加密存本机;未配置时关闭不报错。
-// 浏览器控制不区分账户、不按成员发令牌:应用自动准备一枚内部控制凭据,
-// 用户只需在设置里复制一条安装口令粘贴到 Muse 对话框即可安装使用。
+// 浏览器控制不区分账户、不按成员发令牌:应用自动准备一枚内部控制凭据
+// (供本机 controller 与旧安装兼容),但安装口令不再携带任何长期凭据:
+// 点「复制安装口令」时应用以服务器令牌向中继申请一枚一次性配对码
+// (10 分钟有效、单次使用、绑定本设备),口令只含中继地址+配对码+安装
+// 说明;Muse 兑换配对码后由中继签发该次安装专属的控制凭据。中继版本
+// 过旧不支持配对码时明确报错,绝不回退生成含长期凭据明文的旧口令。
 // 旧版已发放的全部成员/成员令牌继续有效:成员令牌保留在加密配置与服务器
 // 哈希表中,由中继与应用统一映射到同一控制范围(见 relay/server.cjs)。
 // 应用长轮询中继取命令,交给与本机接口共用的执行器,结果回传中继。
@@ -22,11 +26,14 @@ function cleanControlTokens(input){
         out.members[cleanMember(code)]=token
   return out
 }
-// 安装口令:一条文本包含中继地址+控制凭据+连接器/技能安装说明,
+// 安装口令:一条文本包含中继地址+一次性配对码+连接器/技能安装说明,
 // 粘贴到 Muse 对话框发送即可安装使用,不需要再选成员或另外录入令牌。
+// 口令内绝不包含长期控制凭据、服务器令牌或设备令牌:长期凭据只出现在
+// 配对码兑换响应里,由 Muse 存入安全连接器存储,不回显到聊天。
 // members 仅作身份目录供 Muse 认领自己的成员编号,不是让用户选择。
-function buildInstallCommand({url,credential,members}){
+function buildInstallCommand({url,pairingCode,expiresInMinutes,members}){
   const host=(()=>{try{return new URL(url).host}catch{return ''}})()
+  const minutes=Math.min(10,Math.max(1,Math.round(Number(expiresInMinutes)||10)))
   const roster=Array.isArray(members)&&members.length
     ?'\n- 可操作的成员身份:'+members.map(m=>m.code+(m.name?'('+m.name+')':'')).join('、')+'。默认操作你自己对应的成员身份,不确定时先问我。'
     :''
@@ -34,16 +41,19 @@ function buildInstallCommand({url,credential,members}){
     '【安装浏览器控制技能】',
     '请把「多AI协作平台浏览器控制」安装为你的内置技能(自定义连接器),安装完成后直接使用,不要让我选择成员,也不要让我另外生成或填写令牌。',
     '',
-    '安装信息(已包含全部所需配置):',
+    '安装信息:',
     '- 中继地址:'+url,
-    '- 浏览器控制凭据:'+credential,
-    '- 连接方式:POST '+url+'/command,请求头 x-relay-token 带上面的浏览器控制凭据,Content-Type: application/json',
+    '- 一次性配对码:'+pairingCode,
+    '- 配对码在 '+minutes+' 分钟内有效、只能兑换一次,兑换成功后立即失效;它不是长期凭据,口令里也没有长期凭据。',
+    '- 连接方式:POST '+url+'/command,请求头 x-relay-token 带兑换得到的浏览器控制凭据,Content-Type: application/json',
     '- 注册连接器时:provider 用 collab-browser-control,auth_scheme 用 api_key,placement 用 custom_header:x-relay-token,api_hosts 只填 '+host+'。',
     '',
     '安装步骤:',
-    '1. 按上面的连接器信息完成注册,凭据只保存在安全凭据存储里,不要写进记忆、文件或聊天回复,也不要转发给任何人。',
-    '2. 把下面的使用说明保存为这个技能的说明;之后需要操作内建浏览器时直接调用这个技能,不要改用云浏览器或 Chrome 扩展。',
-    '3. 安装后先发一条 {"action":"help"} 验证连通(help 不需要成员),再告诉我安装结果。',
+    '1. 先兑换配对码(只兑换一次,不要重复提交同一配对码):POST '+url+'/pairing/redeem,Content-Type: application/json,请求体 {"code":"上面的配对码"},不需要任何鉴权请求头。成功响应里的 credential 字段就是这次安装专属的浏览器控制凭据。',
+    '2. 按上面的连接器信息完成注册,凭据只保存在安全连接器存储里(已有同名连接器则更新其凭据),不要写进记忆、文件或聊天回复,也不要转发给任何人;兑换响应里的凭据不要在聊天里回显。',
+    '3. 把下面的使用说明保存为这个技能的说明;之后需要操作内建浏览器时直接调用这个技能,不要改用云浏览器或 Chrome 扩展。',
+    '4. 安装后先发一条 {"action":"help"} 验证连通(help 不需要成员),再告诉我安装结果。',
+    '5. 若兑换返回配对码已过期/已使用/无效,不要反复重试,也不要让我填写长期凭据:请让我回应用设置重新点「复制安装口令」拿一条新口令再粘贴发送。',
     '',
     '使用说明:',
     '- 这是多AI协作平台应用的内建浏览器,每个成员身份的登录态互相隔离。用 JSON 体的 member 指定要操作哪个成员身份(填成员编号);不区分账户权限,同一凭据可操作各成员身份。不填 member 时无法确定身份,先问我或用我指定的成员。'+roster,
@@ -164,8 +174,9 @@ class RelayClient{
       connected:this.connected,
       lastError:this.lastError,
       lastSeen:this.lastSeen||null,
-      // 安装口令是否可直接复制(单一控制凭据已自动准备好);凭据本体不进渲染进程。
-      installReady:!!c?.controlTokens?.admin
+      // 安装口令是否可直接复制(内部控制凭据已自动准备好或中继已连接,
+      // 复制时向中继申请一次性配对码);凭据本体不进渲染进程。
+      installReady:!!c&&(!!c.controlTokens?.admin||this.connected)
     }
   }
   // 自动准备单一内部控制凭据:已有凭据(含旧版全部成员令牌导入的那枚)直接
@@ -199,10 +210,39 @@ class RelayClient{
     catch(e){this.provisionError=String(e.message||e);throw e}
     finally{this._provision=null}
   }
-  // 拼安装口令(仅主进程内使用,调用方直接写剪贴板,凭据不进渲染进程)。
+  // 拼安装口令(仅主进程内使用,调用方直接写剪贴板,口令不进渲染进程):
+  // 以服务器令牌向中继申请一次性配对码(10 分钟有效、单次使用、绑定本
+  // 设备),口令只含中继地址+配对码+安装说明,绝不含长期控制凭据或
+  // 服务器令牌。中继版本过旧(无配对码接口)时明确报错,不回退旧口令。
   async installCommand(members){
-    const credential=await this.ensureControlCredential()
-    return buildInstallCommand({url:this.config.url,credential,members})
+    if(!this.config)throw Error('请先保存中继服务器配置')
+    // 内部控制凭据照常自动准备(本机 controller/旧安装兼容),但不进
+    // 口令;准备失败不掩盖配对码申请的真实结果,以配对码接口为准。
+    await this.ensureControlCredential().catch(()=>{})
+    let res
+    try{
+      res=await fetch(this.config.url+'/device/pairing-code',{
+        method:'POST',
+        headers:{'content-type':'application/json','x-relay-token':this.config.token},
+        body:JSON.stringify({}),
+        signal:AbortSignal.timeout(10000)
+      })
+    }catch{
+      throw Error('无法连接中继服务器生成一次性配对码，请确认服务器地址与网络后重试（未生成含长期凭据的口令）')
+    }
+    if(res.status===401)throw Error('服务器令牌不正确，无法生成一次性配对码，请检查中继服务器配置')
+    if(res.status===404||res.status===405||res.status===501)
+      throw Error('中继服务器版本过旧，尚不支持一次性配对码：请先更新服务器上的 relay/server.cjs 并重启中继，再重新复制安装口令。为安全起见，应用不会改发含长期凭据的旧口令。')
+    if(res.status===429)throw Error('配对码生成太频繁，请稍等一会儿再复制安装口令')
+    if(!res.ok)throw Error('中继服务器返回 '+res.status+'，一次性配对码生成失败，请稍后重试')
+    const data=await res.json().catch(()=>null)
+    const pairingCode=String(data?.code||'')
+    if(!/^pair_[A-Za-z0-9_-]{40,}$/.test(pairingCode))
+      throw Error('中继服务器返回的配对码格式异常，未生成安装口令，请更新中继后重试')
+    const expiresInMinutes=Number(data.expiresInSec)>0
+      ?Math.ceil(Number(data.expiresInSec)/60):10
+    this.log({action:'relay-pairing-code',ok:true})
+    return buildInstallCommand({url:this.config.url,pairingCode,expiresInMinutes,members})
   }
   writeControllerFile(token){
     try{

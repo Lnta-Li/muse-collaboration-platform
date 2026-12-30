@@ -352,13 +352,14 @@ async function relayPanel(embedded){
    },{label:'取消',fn:back})
  },'danger')
  // 3. 浏览器控制:不区分账户、不选成员,只有一条安装口令(相当于内置技能,
- // 用户选择安装或不安装)。凭据由应用自动准备,口令在主进程拼好写剪贴板,
- // 凭据本体不进入渲染进程。
+ // 用户选择安装或不安装)。点复制时主进程向中继申请一次性配对码拼进口令
+ // 写剪贴板,口令不含长期凭据,也不进入渲染进程;中继过旧时 toast 明确
+ // 报错,不回退含长期凭据的旧口令。
  const controlBox=group('浏览器控制')
  const installRow=node(controlBox,'div','','permRow installRow')
  const installText=node(installRow,'div','','permText')
  node(installText,'b','浏览器控制技能安装')
- node(installText,'small','复制安装口令后，粘贴到 Muse 对话框发送即可完成安装，安装后 Muse 就能操作内建浏览器。不需要选择成员，也不需要另外生成令牌；不想安装时不用复制，不影响其他功能。口令内含本机浏览器控制凭据，请勿转发给他人。')
+ node(installText,'small','复制安装口令后，粘贴到 Muse 对话框发送即可完成安装，安装后 Muse 就能操作内建浏览器。不需要选择成员，也不需要另外生成令牌；不想安装时不用复制，不影响其他功能。口令只含一次性配对码（10 分钟内有效、只能使用一次），不含长期凭据；请在有效期内粘贴发送，不要转发给他人。')
  const copyBtn=rowAction(installRow,'复制安装口令',async()=>{
    copyBtn.disabled=true
    try{

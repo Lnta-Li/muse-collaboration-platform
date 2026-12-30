@@ -1015,9 +1015,10 @@ async function handle(d){
      if(d.op==='relaySave')return {ok:true,...await relay.save(d)}
      if(d.op==='relayClear')return {ok:true,...relay.clear()}
      if(d.op==='relayTest')return await relay.test(d)
-     // 复制安装口令:主进程拼好(含中继地址与自动准备的控制凭据)直接写
-    // 剪贴板,凭据本体不进入渲染进程;不区分账户、不选成员,成员名单只作
-    // 身份目录随口令带上,供 Muse 认领自己的成员编号。
+     // 复制安装口令:主进程向中继申请一次性配对码,拼好(含中继地址与
+    // 配对码,不含长期凭据/服务器令牌)直接写剪贴板,口令不进入渲染
+    // 进程;不区分账户、不选成员,成员名单只作身份目录随口令带上,
+    // 供 Muse 认领自己的成员编号。中继过旧时报错,不回退旧口令。
     if(d.op==='relayCopyInstallCommand'){
       const roster=[...members.values()].filter(m=>!m.hidden)
         .map(m=>({code:m.code,name:displayName(m)}))

@@ -5,7 +5,7 @@ const path=require('node:path'),fs=require('node:fs'),assert=require('node:asser
 const {spawn}=require('node:child_process')
 const home=fs.mkdtempSync(path.join(__dirname,'tmp-settings-ui-'))
 fs.writeFileSync(path.join(home,'.isolated-test'),'')
-const shotDir=path.join(__dirname,'验收','2026-12-30-浏览器控制简化');fs.mkdirSync(shotDir,{recursive:true})
+const shotDir=path.join(__dirname,'验收','2026-12-30-一次性配对码');fs.mkdirSync(shotDir,{recursive:true})
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 async function main(){
   const electron=await _electron.launch({executablePath:path.join(__dirname,'node_modules/electron/dist/electron.exe'),
@@ -133,6 +133,8 @@ async function main(){
   assert.equal(await p.locator('#settingsPage .installRow').count(),1,'single install row')
   assert.equal(await p.getByRole('button',{name:'复制安装口令'}).count(),1,'single copy install command button')
   assert(relayText.includes('浏览器控制技能安装'),'install row label')
+  assert(relayText.includes('一次性配对码')&&relayText.includes('不含长期凭据'),
+    'install row explains one-time pairing code without long-term credential')
   for(const t of ['浏览器控制令牌','成员安装配置指令','声音与悬浮小窗','标签静音','服务器令牌管理','创建新令牌','设备名称/ID','设备标识','主人','朋友'])
     assert(!relayText.includes(t),'relay panel must not contain: '+t)
   assert(relayText.includes('服务器地址')&&relayText.includes('服务器令牌'),'address + server token fields')
@@ -199,14 +201,36 @@ async function main(){
   assert(toast.pos==='fixed'&&toast.bottom>toast.innerH-90&&toast.top>toast.innerH/2,
     'copy toast pinned to bottom: '+JSON.stringify(toast))
   await p.screenshot({path:path.join(shotDir,'06-复制安装口令-底部提示.png')})
-  // 验收:剪贴板口令内容完整(中继地址+凭据+安装说明),且凭据能实际控制内建浏览器
+  // 验收:剪贴板口令只含中继地址+一次性配对码+安装说明,绝不含长期
+  // 凭据/服务器令牌;兑换一次拿到安装凭据,第二次兑换必失败,兑换凭据
+  // 能实际控制内建浏览器(help/open/state/click 往返)
   const clip=await electron.evaluate(({clipboard})=>clipboard.readText())
-  const cred=(clip.match(/浏览器控制凭据:([0-9a-f]{64})/)||[])[1]
-  assert.ok(cred,'install command carries credential')
-  for(const t of [relayUrl,'x-relay-token','collab-browser-control','custom_header:x-relay-token',
-    '{"action":"help"}','allowSend:true','AI可访问文件白名单','MAIN'])
+  const pairCode=(clip.match(/一次性配对码:(pair_[A-Za-z0-9_-]{40,})/)||[])[1]
+  assert.ok(pairCode,'install command carries one-time pairing code')
+  for(const t of [relayUrl,'/pairing/redeem','只能兑换一次','x-relay-token','collab-browser-control',
+    'custom_header:x-relay-token','{"action":"help"}','allowSend:true','AI可访问文件白名单','MAIN'])
     assert.ok(clip.includes(t),'install command contains: '+t)
-  console.log('PASS install command complete (relay url + credential + setup), length='+clip.length)
+  assert(!clip.includes('dev-test-token'),'install command must not contain server/device token')
+  assert(!clip.includes('ctl-test-token'),'install command must not contain controller credential')
+  assert(!/浏览器控制凭据:[0-9a-f]{64}/.test(clip),'install command must not contain long-term credential')
+  const ctlCfg=JSON.parse(fs.readFileSync(path.join(home,'controller.json'),'utf8'))
+  assert(!clip.includes(ctlCfg.token),'install command must not contain internal credential')
+  console.log('PASS install command complete (relay url + pairing code + setup, no credential), length='+clip.length)
+  const redeem=async code=>{
+    const res=await fetch(relayUrl+'/pairing/redeem',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({code})})
+    return {status:res.status,data:await res.json()}
+  }
+  const wrongRedeem=await redeem('pair_'+'z'.repeat(43))
+  assert.equal(wrongRedeem.status,401,'wrong pairing code rejected')
+  const redeemed=await redeem(pairCode)
+  assert.equal(redeemed.status,200,'redeem once succeeds: '+JSON.stringify(redeemed.data).slice(0,200))
+  const cred=redeemed.data.credential
+  assert.match(cred,/^[0-9a-f]{64}$/,'redeemed per-install credential issued')
+  assert(!clip.includes(cred),'credential only in redemption response, not in command')
+  const secondRedeem=await redeem(pairCode)
+  assert.equal(secondRedeem.status,401,'second redeem of same code fails')
+  console.log('PASS pairing redeem once + second redeem fails + wrong code fails')
   const http=require('node:http')
   const pageSrv=http.createServer((req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'})
     res.end('<html><body><h1>验收页</h1><button onclick="document.body.innerHTML=\'<h1>已点击验收</h1>\'">点我验收</button></body></html>')})
@@ -221,7 +245,7 @@ async function main(){
   }
   try{
     const help=await relayCmd({action:'help'})
-    assert.equal(help.ok,true,'help via install credential')
+    assert.equal(help.ok,true,'help via redeemed install credential')
     const opened=await relayCmd({member:'MAIN',action:'open',url:pageUrl})
     assert.equal(opened.ok,true,'open via relay: '+JSON.stringify(opened).slice(0,300))
     assert.ok(opened.tabId,'open returns tabId')
@@ -234,7 +258,7 @@ async function main(){
     await sleep(800)
     const st2=await relayCmd({member:'MAIN',tabId:opened.tabId,action:'state'})
     assert.match(JSON.stringify(st2),/已点击验收/,'click took effect on page')
-    console.log('PASS install credential controls built-in browser: help/open/state/click/state')
+    console.log('PASS redeemed credential controls built-in browser: help/open/state/click/state')
   }finally{pageSrv.close()}
   relayChild.kill()
   await p.setViewportSize({width:1280,height:900});await sleep(400)

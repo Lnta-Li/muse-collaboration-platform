@@ -1,7 +1,9 @@
 'use strict'
 // 中继按服务器令牌识别设备测试:每台设备使用专属服务器令牌;浏览器控制不
 // 区分账户,旧管理员/成员令牌统一映射为同一控制范围(旧成员令牌保留缺省
-// 成员身份);服务器令牌创建/撤销/备注只走内部管理接口,公开管理接口关闭。
+// 成员身份);服务器令牌创建/撤销/备注只走内部管理接口,公开管理接口关闭;
+// 一次性配对码:签发绑定设备、兑换单次签发 per-install 凭据、错误/过期/
+// 重复兑换失败、兑换限流,旧令牌全程不受影响。
 // 运行: node relay/relay-test.cjs
 const assert=require('node:assert/strict')
 const {spawn}=require('node:child_process')
@@ -11,14 +13,14 @@ let n=0
 const ok=(name,cond)=>{assert.ok(cond,name);n++;console.log('PASS',name)}
 const sleep=ms=>new Promise(r=>setTimeout(r,ms))
 let portSeq=19800+Math.floor(Math.random()*400)
-async function startServer(tokensFile){
+async function startServer(tokensFile,extraEnv={}){
   const port=++portSeq
   const child=spawn(process.execPath,[path.join(__dirname,'server.cjs')],{
     env:{...process.env,RELAY_HOST:'127.0.0.1',RELAY_PORT:String(port),
       RELAY_DEVICE_TOKEN_SHA256:sha('owner-device-token'),
       RELAY_CONTROLLER_TOKEN_SHA256:sha('legacy-admin-token'),
       RELAY_INTERNAL_ADMIN_TOKEN_SHA256:sha('internal-admin-token'),
-      RELAY_TOKENS_FILE:tokensFile},
+      RELAY_TOKENS_FILE:tokensFile,...extraEnv},
     stdio:['ignore','pipe','pipe']})
   let err='';child.stderr.on('data',d=>err+=d)
   const base='http://127.0.0.1:'+port
@@ -175,11 +177,77 @@ async function main(){
     body:{id:cid,result:{ok:true,from:'real'}}})
   const pendRes=await pendCmd
   ok('own device result accepted',r.status===200&&pendRes.data.from==='real')
+  // 5b. 一次性配对码:签发需服务器令牌,绑定设备,兑换单次签发安装凭据
+  r=await call(B,'POST','/device/pairing-code',{body:{}})
+  ok('pairing code issue requires device token 401',r.status===401)
+  r=await call(B,'POST','/device/pairing-code',{token:'wrong-device-token',body:{}})
+  ok('pairing code issue rejects wrong device token 401',r.status===401)
+  r=await call(B,'POST','/device/pairing-code',{token:'owner-device-token',body:{}})
+  ok('pairing code issued bound to owner device, 10min ttl',
+    r.status===200&&/^pair_[A-Za-z0-9_-]{40,}$/.test(r.data.code)
+    &&r.data.expiresInSec===600&&r.data.expiresAt>Date.now())
+  const staleCode=r.data.code
+  r=await call(B,'POST','/device/pairing-code',{token:'owner-device-token',body:{}})
+  const ownerCode=r.data.code
+  ok('new pairing code differs, previous invalidated on issue',
+    r.status===200&&ownerCode!==staleCode)
+  r=await call(B,'POST','/pairing/redeem',{body:{code:staleCode}})
+  ok('superseded pairing code fails 401 pairing_invalid',
+    r.status===401&&r.data.code==='pairing_invalid')
+  r=await call(B,'POST','/pairing/redeem',{body:{code:'pair_'+'x'.repeat(43)}})
+  ok('wrong pairing code fails 401 pairing_invalid',
+    r.status===401&&r.data.code==='pairing_invalid')
+  r=await call(B,'POST','/pairing/redeem',{body:{code:'not-a-code'}})
+  ok('malformed pairing code fails 401',r.status===401&&r.data.code==='pairing_invalid')
+  r=await call(B,'POST','/pairing/redeem',{body:{code:ownerCode}})
+  ok('redeem once succeeds, issues per-install credential',
+    r.status===200&&/^[0-9a-f]{64}$/.test(r.data.credential)&&!!r.data.installId)
+  const ownerInstallCred=r.data.credential,ownerInstallId=r.data.installId
+  r=await call(B,'POST','/pairing/redeem',{body:{code:ownerCode}})
+  ok('second redeem of same code fails 401',
+    r.status===401&&r.data.code==='pairing_invalid')
+  const instCmd=call(B,'POST','/command',{token:ownerInstallCred,
+    body:{member:'B',action:'tabs',timeoutSec:10}})
+  const instItem=await serveOnce(B,'owner-device-token',{ok:true,from:'install'})
+  r=await instCmd
+  ok('redeemed credential operates own device, single scope',
+    r.data.from==='install'&&instItem.scope.type==='admin'&&!instItem.scope.legacyMember)
+  r=await call(B,'POST','/command',{token:ownerInstallCred,
+    body:{deviceId:friendId,action:'state'}})
+  ok('redeemed credential cross-device 403',r.status===403)
+  const saved2=JSON.parse(fs.readFileSync(tokensFile,'utf8'))
+  ok('install credential stored hashed only, pairing code never persisted',
+    saved2.devices.designer01.control.installs[ownerInstallId].hash===sha(ownerInstallCred)
+    &&!JSON.stringify(saved2).includes(ownerInstallCred)
+    &&!JSON.stringify(saved2).includes(ownerCode))
+  // 其他设备配对码绑定其自身设备,兑换凭据只落该设备
+  r=await call(B,'POST','/device/pairing-code',{token:friendToken,body:{}})
+  const friendCode=r.data.code
+  r=await call(B,'POST','/pairing/redeem',{body:{code:friendCode}})
+  const friendInstallCred=r.data.credential
+  ok('friend pairing redeem succeeds',r.status===200&&/^[0-9a-f]{64}$/.test(friendInstallCred))
+  const fInst=call(B,'POST','/command',{token:friendInstallCred,
+    body:{action:'tabs',timeoutSec:10}})
+  const fInstItem=await serveOnce(B,friendToken,{ok:true,from:'friend-install'})
+  r=await fInst
+  ok('friend redeemed credential routed to friend device only',
+    r.data.from==='friend-install'&&fInstItem.scope.deviceId===friendId)
+  // 旧令牌在配对流程后照常可用
+  const legacyAfter=call(B,'POST','/command',{token:'owner-main-token',
+    body:{action:'state',timeoutSec:10}})
+  await serveOnce(B,'owner-device-token',{ok:true,from:'legacy-after-pairing'})
+  r=await legacyAfter
+  ok('legacy token still works after pairing',r.data.from==='legacy-after-pairing')
   // 6. 重启后其他服务器令牌不丢;管理员令牌不可废
   await srv.stop()
   srv=await startServer(tokensFile)
   r=await call(srv.base,'POST','/device/hello',{token:friendToken,body:{}})
   ok('other-device server token survives restart',r.status===200)
+  const instAfter=call(srv.base,'POST','/command',{token:ownerInstallCred,
+    body:{member:'B',action:'tabs',timeoutSec:10}})
+  await serveOnce(srv.base,'owner-device-token',{ok:true,from:'install-after-restart'})
+  r=await instAfter
+  ok('redeemed install credential survives relay restart',r.data.from==='install-after-restart')
   r=await call(srv.base,'POST','/internal/admin/tokens/designer01/revoke',
     {internal:'internal-admin-token',body:{}})
   ok('owner token cannot be revoked 400',r.status===400)
@@ -197,6 +265,9 @@ async function main(){
   r=await call(srv.base,'POST','/command',{token:'friend-admin-token',
     body:{action:'state'}})
   ok('revoked admin token dead 401',r.status===401)
+  r=await call(srv.base,'POST','/command',{token:friendInstallCred,
+    body:{action:'state'}})
+  ok('revoked device install credential dead 401',r.status===401)
   r=await call(srv.base,'GET','/internal/admin/tokens',{internal:'internal-admin-token'})
   ok('revoked token gone from list',r.data.tokens.length===1)
   const o2=call(srv.base,'POST','/command',{token:'owner-main-token',
@@ -204,6 +275,30 @@ async function main(){
   await serveOnce(srv.base,'owner-device-token',{ok:true,from:'owner-final'})
   r=await o2
   ok('owner unaffected by friend revoke',r.data.from==='owner-final')
+  await srv.stop()
+  // 8. 配对码过期:短 TTL 测试钩子(RELAY_PAIRING_TTL_MS)模拟 10 分钟到期
+  const expFile=path.join(dir,'relay-tokens-exp.json')
+  srv=await startServer(expFile,{RELAY_PAIRING_TTL_MS:'300'})
+  r=await call(srv.base,'POST','/device/pairing-code',{token:'owner-device-token',body:{}})
+  const expCode=r.data.code
+  ok('short ttl pairing code issued for expiry test',r.status===200&&!!expCode)
+  await sleep(450)
+  r=await call(srv.base,'POST','/pairing/redeem',{body:{code:expCode}})
+  ok('expired pairing code fails 410 pairing_expired',
+    r.status===410&&r.data.code==='pairing_expired')
+  r=await call(srv.base,'POST','/pairing/redeem',{body:{code:expCode}})
+  ok('expired code stays dead on retry 401',r.status===401)
+  await srv.stop()
+  // 9. 兑换限流:每 IP 每分钟上限后 429,合法码在限流期也被挡(稍后重拷)
+  const rlFile=path.join(dir,'relay-tokens-rl.json')
+  srv=await startServer(rlFile,{RELAY_PAIRING_REDEEM_LIMIT_PER_MIN:'3'})
+  r=await call(srv.base,'POST','/device/pairing-code',{token:'owner-device-token',body:{}})
+  const rlCode=r.data.code
+  for(let i=0;i<3;i++)
+    r=await call(srv.base,'POST','/pairing/redeem',{body:{code:'pair_'+'y'.repeat(43)}})
+  ok('wrong codes within limit still 401',r.status===401)
+  r=await call(srv.base,'POST','/pairing/redeem',{body:{code:rlCode}})
+  ok('redeem rate limited 429 after limit',r.status===429&&r.data.code==='pairing_rate_limited')
   await srv.stop()
   fs.rmSync(dir,{recursive:true,force:true})
   console.log('ALL PASS ('+n+')')

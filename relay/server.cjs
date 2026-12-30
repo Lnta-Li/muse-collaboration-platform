@@ -17,8 +17,14 @@
 // 404),公开 /device/admin/tokens 已关闭;撤销后该设备立即断开,其浏览器
 // 控制令牌一并失效。tools 管理员后台在服务器侧调用内部接口。
 // 浏览器控制不区分账户、不按成员发令牌:每台设备一枚内部控制凭据,由应用
-// 自动准备(哈希经 /device/rotate-token 同步到 admin 槽位),用户在应用设置
-// 里复制一条安装口令粘贴到 Muse 对话框即可安装使用。旧版已发放的管理员/
+// 自动准备(哈希经 /device/rotate-token 同步到 admin 槽位,供本机 controller
+// 与旧安装兼容)。安装口令不再携带长期凭据:应用点「复制安装口令」时以
+// 服务器令牌 POST /device/pairing-code 申请一枚一次性配对码(10 分钟
+// 有效、单次使用、绑定该设备、服务端只存哈希、同一设备新码使旧码失效),
+// 口令只含中继地址+配对码+安装说明;Muse POST /pairing/redeem 兑换后,
+// 中继签发该次安装专属的控制凭据(哈希存设备记录 control.installs),
+// 配对码立即失效,兑换接口按来源 IP 与全局双重限流。用户在应用设置里
+// 复制口令粘贴到 Muse 对话框即可安装使用。旧版已发放的管理员/
 // 成员令牌全部继续有效,统一映射为同一控制范围(可操作本设备各成员身份);
 // 旧成员令牌仅保留缺省成员身份:命令不填 member 时仍落到原成员,填其他
 // member 不再 403。令牌状态文件(RELAY_TOKENS_FILE,默认与 server.cjs 同
@@ -37,6 +43,16 @@ if(!DEVICE_HASH||!ENV_ADMIN_HASH){
 }
 const TOKENS_FILE=process.env.RELAY_TOKENS_FILE||path.join(__dirname,'relay-tokens.json')
 const OWNER_ID='designer01' // 管理员设备内部记录 ID(不出现在界面上)
+// 一次性配对码:默认 10 分钟有效(RELAY_PAIRING_TTL_MS 可调小,上限即
+// 10 分钟,供验收用短 TTL 模拟过期);兑换限流默认每 IP 每分钟 10 次、
+// 全局每分钟 60 次(RELAY_PAIRING_REDEEM_LIMIT_PER_MIN /
+// RELAY_PAIRING_REDEEM_GLOBAL_LIMIT_PER_MIN 可调)。
+const clampInt=(v,def,min,max)=>{const n=Math.floor(Number(v));return Number.isFinite(n)&&n>0?Math.min(max,Math.max(min,n)):def}
+const PAIRING_TTL_MS=clampInt(process.env.RELAY_PAIRING_TTL_MS,600000,100,600000)
+const PAIRING_REDEEM_LIMIT=clampInt(process.env.RELAY_PAIRING_REDEEM_LIMIT_PER_MIN,10,1,1000)
+const PAIRING_REDEEM_GLOBAL_LIMIT=clampInt(process.env.RELAY_PAIRING_REDEEM_GLOBAL_LIMIT_PER_MIN,60,1,10000)
+const PAIRING_CREATE_LIMIT=20 // 每设备每 10 分钟最多申请次数
+const INSTALLS_MAX=50 // 每设备保留的配对安装凭据上限,超限淘汰最旧
 const isHash=s=>/^[0-9a-f]{64}$/.test(String(s||'').toLowerCase())
 const cleanMember=s=>String(s||'').trim().toUpperCase().slice(0,32)
 const maskToken=t=>t.length>8?t.slice(0,4)+'••••••••'+t.slice(-4):'••••••••'
@@ -45,13 +61,21 @@ const maskToken=t=>t.length>8?t.slice(0,4)+'••••••••'+t.slice(-4
 //   adminHash/members 为管理员浏览器控制令牌的旧版镜像}
 let state={version:3,devices:{}}
 function cleanControl(input){
-  const out={members:{}}
+  const out={members:{},installs:{}}
   if(!input||typeof input!=='object')return out
   if(isHash(input.adminHash))out.adminHash=String(input.adminHash).toLowerCase()
   if(input.members&&typeof input.members==='object')
     for(const [code,hash] of Object.entries(input.members))
       if(/^[A-Z0-9_-]{1,32}$/.test(cleanMember(code))&&isHash(hash))
         out.members[cleanMember(code)]=String(hash).toLowerCase()
+  // 配对码兑换签发的 per-install 控制凭据:只存哈希+签发时间,按设备隔离;
+  // 设备记录被撤销时随记录一并失效。旧版 server.cjs 不认识此字段,回退
+  // 旧版会丢弃这些安装凭据(旧管理员/成员令牌不受影响)。
+  if(input.installs&&typeof input.installs==='object')
+    for(const [id,rec] of Object.entries(input.installs))
+      if(/^[\w-]{1,64}$/.test(id)&&isHash(rec?.hash))
+        out.installs[id]={hash:String(rec.hash).toLowerCase(),
+          createdAt:Number(rec.createdAt)||null}
   return out
 }
 function cleanRecord(input){
@@ -135,9 +159,11 @@ function tokenView(id,rec,selfId){
   return {id,mask:rec.mask||'',label:rec.label||'',owner:!!rec.owner,self:id===selfId,
     createdAt:rec.createdAt||null,
     online:!!lastSeen&&Date.now()-lastSeen<40000,lastSeen,
-    control:!!adminHashOf(id,rec)||Object.keys(rec.control.members).length>0,
+    control:!!adminHashOf(id,rec)||Object.keys(rec.control.members).length>0
+      ||Object.keys(rec.control.installs||{}).length>0,
     controlAdmin:!!adminHashOf(id,rec),
-    controlMembers:Object.keys(rec.control.members).sort()}
+    controlMembers:Object.keys(rec.control.members).sort(),
+    controlInstalls:Object.keys(rec.control.installs||{}).length}
 }
 function dropDeviceQueue(id,reason){
   const dev=queues.get(id)
@@ -160,9 +186,32 @@ function controlScope(req){
     if(hashEq(raw,adminHashOf(id,rec)))return {type:'admin',deviceId:id}
     for(const [code,hash] of Object.entries(rec.control.members))
       if(hashEq(raw,hash))return {type:'admin',deviceId:id,legacyMember:code}
+    // 配对码兑换签发的安装凭据:与单一控制凭据同一范围,绑定所属设备
+    for(const inst of Object.values(rec.control.installs||{}))
+      if(hashEq(raw,inst.hash))return {type:'admin',deviceId:id}
   }
   return null
 }
+// 一次性配对码存内存(重启即失效,重新复制即可):哈希 -> {deviceId,
+// expiresAt,createdAt}。明文只在签发响应里出现一次,服务端不落盘。
+const pairingCodes=new Map()
+function prunePairingCodes(now){
+  for(const [hash,rec] of pairingCodes)
+    if(rec.expiresAt<=now)pairingCodes.delete(hash)
+}
+function dropPairingCodes(deviceId){
+  for(const [hash,rec] of pairingCodes)
+    if(rec.deviceId===deviceId)pairingCodes.delete(hash)
+}
+// 滑动窗口限流:窗口内达到上限返回 true(且不计数),否则计数并放行。
+const rateBuckets=new Map()
+function rateLimited(key,limit,windowMs,now){
+  let hits=(rateBuckets.get(key)||[]).filter(t=>now-t<windowMs)
+  if(hits.length>=limit){rateBuckets.set(key,hits);return true}
+  hits.push(now);rateBuckets.set(key,hits);return false
+}
+const clientKey=req=>String(req.headers['x-forwarded-for']||'').split(',')[0].trim().slice(0,64)
+  ||String(req.socket.remoteAddress||'unknown')
 function reply(res,code,obj){
   const body=JSON.stringify(obj)
   res.writeHead(code,{'content-type':'application/json','content-length':Buffer.byteLength(body)})
@@ -185,7 +234,7 @@ const server=http.createServer(async(req,res)=>{
   const pathname=url.pathname.replace(/\/+$/,'')||'/'
   try{
     if(req.method==='GET'&&(pathname==='/'||pathname==='/health'))
-      return reply(res,200,{ok:true,service:'collab-relay',
+      return reply(res,200,{ok:true,service:'collab-relay',pairingCode:true,
         devices:[...queues.entries()].map(([id,d])=>({id,
           online:Date.now()-d.lastSeen<40000,lastSeen:d.lastSeen||null}))})
     if(pathname.startsWith('/internal/')){
@@ -235,6 +284,7 @@ const server=http.createServer(async(req,res)=>{
             error:'the admin server token cannot be revoked'})
         await readBody(req).catch(()=>({}))
         delete state.devices[id]
+        dropPairingCodes(id)
         dropDeviceQueue(id,'server token revoked')
         try{persistState()}catch(e){
           return reply(res,500,{ok:false,error:'persist failed: '+String(e.message||e)})}
@@ -249,11 +299,31 @@ const server=http.createServer(async(req,res)=>{
       if(pathname==='/device/hello'){
         await readBody(req).catch(()=>({}))
         touchDevice(auth)
-        return reply(res,200,{ok:true,isOwner:auth.isOwner})
+        return reply(res,200,{ok:true,isOwner:auth.isOwner,pairingCode:true})
       }
       // 公开令牌管理接口已关闭:令牌管理只走 tools 管理员后台的内部接口。
       if(pathname==='/device/admin/tokens'||pathname.startsWith('/device/admin/tokens/'))
         return reply(res,404,{ok:false,error:'not found'})
+      // 一次性配对码签发:应用以服务器令牌鉴权申请,绑定该设备,10 分钟
+      // 有效、单次使用;同一设备申请新码使旧码立即失效(口令只带最新码)。
+      // 服务端只存配对码哈希,明文只在本响应里返回给应用拼进口令。
+      if(pathname==='/device/pairing-code'){
+        if(req.method!=='POST')return reply(res,405,{ok:false,error:'method not allowed'})
+        await readBody(req).catch(()=>({}))
+        const now=Date.now()
+        if(rateLimited('pairing-create:'+auth.deviceId,PAIRING_CREATE_LIMIT,600000,now))
+          return reply(res,429,{ok:false,code:'pairing_rate_limited',retryable:true,
+            error:'pairing code requested too often, try again later'})
+        prunePairingCodes(now)
+        dropPairingCodes(auth.deviceId)
+        const code='pair_'+crypto.randomBytes(32).toString('base64url')
+        const expiresAt=now+PAIRING_TTL_MS
+        pairingCodes.set(sha256(code),{deviceId:auth.deviceId,expiresAt,createdAt:now})
+        touchDevice(auth)
+        log('pairing-code issued',auth.deviceId)
+        return reply(res,200,{ok:true,code,expiresAt,
+          expiresInSec:Math.round(PAIRING_TTL_MS/1000)})
+      }
       // 应用自动准备单一控制凭据后,只把凭据哈希同步到这里(admin 槽位,
       // scope:'control' 为同义别名),按凭据所属设备记录存;凭据本体只存在
       // 应用本机加密配置里。旧版 scope:'member' 仍接受,保证旧应用可同步。
@@ -313,6 +383,48 @@ const server=http.createServer(async(req,res)=>{
         return reply(res,200,{ok:true,command})
       }
       return reply(res,404,{ok:false,error:'not found'})
+    }
+    // 一次性配对码兑换(无鉴权,凭码本身):成功即失效并签发该次安装专属
+    // 的控制凭据(哈希存设备记录,明文只在本响应里出现一次);已用/错误
+    // 一律 pairing_invalid,过期 pairing_expired。按来源 IP 与全局限流,
+    // 防在线猜码;凭据绑定配对码所属设备,旧令牌不受影响。
+    if(pathname==='/pairing/redeem'){
+      if(req.method!=='POST')return reply(res,405,{ok:false,error:'method not allowed'})
+      const d=await readBody(req,16384)
+      const now=Date.now()
+      if(rateLimited('pairing-redeem:'+clientKey(req),PAIRING_REDEEM_LIMIT,60000,now)
+        ||rateLimited('pairing-redeem:global',PAIRING_REDEEM_GLOBAL_LIMIT,60000,now))
+        return reply(res,429,{ok:false,code:'pairing_rate_limited',retryable:true,
+          error:'too many pairing attempts, wait a minute and copy a fresh install command'})
+      const code=String(d.code||d.pairingCode||'').trim()
+      if(!/^pair_[A-Za-z0-9_-]{40,}$/.test(code))
+        return reply(res,401,{ok:false,code:'pairing_invalid',
+          error:'pairing code invalid or already used; copy a fresh install command from the app'})
+      const hash=sha256(code),rec=pairingCodes.get(hash)
+      if(!rec)return reply(res,401,{ok:false,code:'pairing_invalid',
+        error:'pairing code invalid or already used; copy a fresh install command from the app'})
+      pairingCodes.delete(hash) // 单次使用:无论后续成败,先失效
+      if(rec.expiresAt<=now)
+        return reply(res,410,{ok:false,code:'pairing_expired',
+          error:'pairing code expired; copy a fresh install command from the app'})
+      const device=state.devices[rec.deviceId]
+      if(!device)return reply(res,401,{ok:false,code:'pairing_invalid',
+        error:'pairing code invalid or already used; copy a fresh install command from the app'})
+      const credential=crypto.randomBytes(32).toString('hex')
+      let installId
+      do{installId='inst-'+crypto.randomBytes(6).toString('hex')}
+      while(device.control.installs[installId])
+      device.control.installs[installId]={hash:sha256(credential),createdAt:now}
+      const installs=Object.entries(device.control.installs)
+        .sort((a,b)=>(a[1].createdAt||0)-(b[1].createdAt||0))
+      while(installs.length>INSTALLS_MAX)
+        delete device.control.installs[installs.shift()[0]]
+      try{persistState()}catch(e){delete device.control.installs[installId]
+        return reply(res,500,{ok:false,code:'persist_failed',retryable:true,
+          error:'persist failed: '+String(e.message||e)+'; copy a fresh install command'})}
+      log('pairing redeemed',rec.deviceId,installId)
+      return reply(res,200,{ok:true,credential,installId,
+        header:'x-relay-token',commandPath:'/command'})
     }
     if(pathname==='/command'||pathname==='/device/status'){
       const scope=controlScope(req)

@@ -1681,7 +1681,8 @@ async function updateJobTests(){
  assert.ok(!rc34.includes('deviceId:config.deviceId')&&!rc34.includes('poll?device='),
   'app sends no device id, server recognizes token')
  n++;console.log('PASS V1.7.34 server-token identity, no in-app token management')
- // 浏览器控制简化:五板块顺序、单一安装口令、凭据自动准备、旧凭据复用
+ // 浏览器控制简化:五板块顺序、单一安装口令(一次性配对码,不含长期凭据/
+ // 服务器令牌)、内部凭据自动准备、旧凭据保留、旧中继明确报错不回退
  {
   const relayPart=settings.slice(settings.indexOf('async function relayPanel'),settings.indexOf('async function permissionsPanel'))
   const order=['连接状态','中继服务器配置','浏览器控制','AI可访问文件白名单','悬浮小窗']
@@ -1690,17 +1691,26 @@ async function updateJobTests(){
   assert.equal((relayPart.match(/rowAction\(installRow,'复制安装口令'/g)||[]).length,1,'exactly one copy install command button')
   assert.ok(relayPart.includes("notice('安装口令已复制，去 Muse 对话框粘贴发送即可使用')"),'copy toast wording')
   const {RelayClient,buildInstallCommand}=require('./relay-client.cjs')
-  const cmd=buildInstallCommand({url:'https://relay.example.com/collab-relay',credential:'cred-123',
+  const pairCode='pair_'+'A'.repeat(43)
+  const cmd=buildInstallCommand({url:'https://relay.example.com/collab-relay',pairingCode:pairCode,
     members:[{code:'MAIN',name:'小娜'},{code:'B',name:'成员B'}]})
-  for(const t of ['https://relay.example.com/collab-relay','cred-123','x-relay-token','relay.example.com',
+  for(const t of ['https://relay.example.com/collab-relay',pairCode,'一次性配对码','10 分钟','只能兑换一次',
+    '/pairing/redeem','x-relay-token','relay.example.com','安全连接器存储','不要在聊天里回显',
     'collab-browser-control','custom_header:x-relay-token','MAIN(小娜)','{"action":"help"}','allowSend:true','AI可访问文件白名单'])
     assert.ok(cmd.includes(t),'install command contains: '+t)
+  assert.ok(!cmd.includes('浏览器控制凭据:'),'install command carries no long-term credential line')
+  assert.ok(relayPart.includes('一次性配对码')&&relayPart.includes('不含长期凭据'),
+    'settings row explains one-time pairing code, no long-term credential')
   const safe={isEncryptionAvailable:()=>true,
     encryptString:v=>Buffer.from(v,'utf8'),decryptString:b=>Buffer.from(b).toString('utf8')}
   const realFetch=global.fetch
-  let rotateCount=0,rotateHash=''
+  let rotateCount=0,rotateHash='',pairingCount=0,pairingAuth='',pairingMode='ok'
   global.fetch=async(url,opts={})=>{
    const u=String(url)
+   if(u.endsWith('/device/pairing-code')){pairingCount++
+     pairingAuth=opts.headers?.['x-relay-token']||''
+     if(pairingMode==='old-relay')return {ok:false,status:404,json:async()=>({ok:false,error:'not found'})}
+     return {ok:true,status:200,json:async()=>({ok:true,code:pairCode,expiresInSec:600})}}
    if(u.endsWith('/device/rotate-token')){rotateCount++;rotateHash=JSON.parse(opts.body).tokenHash
      return {ok:true,status:200,json:async()=>({ok:true})}}
    if(u.includes('/device/poll')){await new Promise(r=>setTimeout(r,60))
@@ -1717,8 +1727,13 @@ async function updateJobTests(){
    assert.ok(!('controlTokens' in st1),'state exposes no token data')
    assert.equal(rotateCount,1,'exactly one credential sync to relay')
    const cmd1=await c1.installCommand([{code:'MAIN',name:'小娜'}])
-   const cred=(cmd1.match(/浏览器控制凭据:([0-9a-f]{64})/)||[])[1]
-   assert.ok(cred,'install command carries auto-provisioned credential')
+   assert.equal(pairingCount,1,'install command requests one pairing code')
+   assert.equal(pairingAuth,'server-token','pairing code requested with device token')
+   assert.ok(cmd1.includes(pairCode),'install command carries pairing code')
+   const cred=c1.config.controlTokens.admin
+   assert.ok(/^[0-9a-f]{64}$/.test(cred),'internal credential auto-provisioned')
+   assert.ok(!cmd1.includes(cred),'install command must not contain long-term credential')
+   assert.ok(!cmd1.includes('server-token'),'install command must not contain server/device token')
    assert.equal(crypto.createHash('sha256').update(cred).digest('hex'),rotateHash,
      'relay only received credential hash')
    const ctlFile=JSON.parse(fs2.readFileSync(path2.join(home1,'controller.json'),'utf8'))
@@ -1737,8 +1752,17 @@ async function updateJobTests(){
    assert.equal(st2.installReady,true,'legacy credential ready')
    assert.equal(rotateCount,1,'legacy credential reused without sync')
    const cmd2=await c2.installCommand([])
-   assert.ok(cmd2.includes('legacy-admin-cred'),'install command reuses legacy credential')
+   assert.ok(cmd2.includes(pairCode),'legacy install command carries pairing code')
+   assert.ok(!cmd2.includes('legacy-admin-cred'),'install command must not contain legacy credential')
+   assert.ok(!cmd2.includes('legacy-main-cred'),'install command must not contain legacy member token')
+   assert.ok(!cmd2.includes('server-token'),'legacy install command must not contain server token')
+   assert.equal(c2.config.controlTokens.admin,'legacy-admin-cred','legacy credential retained locally')
    assert.equal(c2.config.controlTokens.members.MAIN,'legacy-main-cred','legacy member token retained')
+   // 旧中继无配对码接口:明确报错,绝不回退含长期凭据明文的旧口令
+   pairingMode='old-relay'
+   await assert.rejects(()=>c2.installCommand([]),/中继服务器版本过旧.*一次性配对码.*不会改发含长期凭据的旧口令/,
+     'old relay gives clear error, no plaintext fallback')
+   pairingMode='ok'
    c2.stop()
   }finally{global.fetch=realFetch}
   // 执行器:旧成员 scope 映射同一控制范围(可操作其他成员),缺省成员保留
@@ -1749,7 +1773,7 @@ async function updateJobTests(){
   assert.equal(cross.ok,true,'legacy member scope can operate other member: '+JSON.stringify(cross))
   const dflt=await exec({action:'tabs'},{type:'admin',legacyMember:'MAIN'})
   assert.equal(dflt.ok,true,'legacy member default identity kept: '+JSON.stringify(dflt))
-  n++;console.log('PASS browser-control simplification: order/install command/auto-provision/legacy reuse')
+  n++;console.log('PASS browser-control simplification: order/pairing-code install command/no credential in command/auto-provision/legacy retained/old-relay no fallback')
  }
 
 }
