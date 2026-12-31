@@ -298,7 +298,70 @@ function isMuse(wc){
 
 
 
-module.exports={installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission,
+// 远程页面拖拽区中和(结构性,单一入口):ChatGPT 等站点在自己页面里用
+// -webkit-app-region:drag 定义顶栏,Chromium 把远程页的 drag 区合并进
+// 宿主窗口命中测试,页顶约 50px 被判为标题栏(物理点击拖窗、右键出系统
+// 菜单;自动化合成点击绕过命中测试所以一直正常)。规则只有一条:拖拽区
+// 只由本地外壳(file:/data: 的工作台/浏览器标签栏/悬浮条/胶囊)定义,
+// 一切 http(s) 远程 webContents(成员页、内建浏览器标签、reader、弹窗
+// 转成的标签及今后新增的远程页)一律中和,不按站点打补丁。
+// 中和值用 initial(=none)而非 no-drag:实测通用测试页上两者命中结果
+// 相同,但 * 全部 no-drag 会让每个元素都生成一条 no-drag 区域,大 DOM
+// 增删节点时区域表反复重算(9207 元素页 append 探针 731-762ms vs
+// 基线 135-168ms);initial 时远程页零区域,探针与基线一致(149-165ms),
+// 无额外性能损失。shadow DOM/iframe 内的 drag 实测不合并进宿主窗口,
+// 主框架一条规则即全覆盖。dom-ready 注入:每次跨文档导航重申,SPA
+// 路由切换时已注入样式保留。
+const REMOTE_NO_DRAG_CSS='*,*::before,*::after{-webkit-app-region:initial!important}'
+// CSS 盖不住的两类写法(真实 ChatGPT 页顶栏即其一,实测仍判标题栏):
+// 内联 style 的 drag !important、样式表 drag !important(特异性高于 *)。
+// 补一层定向扫描:只把计算样式仍为 drag 的元素逐个改成内联 no-drag
+// !important,其余元素零改动;MutationObserver 增量跟随 SPA 后挂载的
+// 顶栏(120ms 合批,只扫新增/属性变化的子树)。通用测试页实测:普通/
+// 内联/内联!important/样式表!important/晚挂载 drag 全变 HTCLIENT,
+// 本地外壳 drag 不受影响,大 DOM 探针与纯 CSS 版同量级。
+const REMOTE_DRAG_SCAN_JS=`(()=>{
+  const fix=el=>{try{
+    if(getComputedStyle(el).webkitAppRegion==='drag')
+      el.style.setProperty('-webkit-app-region','no-drag','important')
+  }catch{}}
+  const scan=root=>{
+    if(root.nodeType===1)fix(root)
+    if(root.querySelectorAll)root.querySelectorAll('*').forEach(fix)
+  }
+  if(window.__remoteDragGuard){scan(document);return}
+  window.__remoteDragGuard=true
+  scan(document)
+  let queued=new Set(),timer=0
+  const flush=()=>{timer=0;const nodes=[...queued];queued.clear()
+    nodes.forEach(n=>{if(n.isConnected)scan(n)})}
+  const obs=new MutationObserver(muts=>{
+    for(const m of muts){
+      if(m.type==='attributes')queued.add(m.target)
+      else for(const n of m.addedNodes)if(n.nodeType===1)queued.add(n)
+    }
+    if(queued.size&&!timer)timer=setTimeout(flush,120)
+  })
+  obs.observe(document.documentElement,
+    {childList:true,subtree:true,attributes:true,attributeFilter:['class','style']})
+})()`
+let dragGuardInstalled=false
+function installRemoteDragGuard(){
+  if(dragGuardInstalled)return
+  dragGuardInstalled=true
+  app.on('web-contents-created',(_event,wc)=>{
+    const apply=()=>{
+      try{
+        if(wc.isDestroyed()||!/^https?:\/\//i.test(wc.getURL()))return
+        wc.insertCSS(REMOTE_NO_DRAG_CSS).catch(()=>{})
+        wc.executeJavaScriptInIsolatedWorld(1001,[{code:REMOTE_DRAG_SCAN_JS}]).catch(()=>{})
+      }catch{}
+    }
+    wc.on('dom-ready',apply)
+    wc.on('did-finish-load',apply)
+  })
+}
+module.exports={installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission,installRemoteDragGuard,
   cleanUserAgent,installUserAgentFallback,acceptLanguages,
   clientHintBrands,clientHintPlatform,installIdentityHeaders,
   googleSigninHost,getNativeUserAgent:()=>nativeUserAgent}

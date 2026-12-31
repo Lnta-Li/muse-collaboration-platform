@@ -20,7 +20,8 @@ button,input{font:inherit;color:inherit}
 .tab .fav{width:16px;height:16px;flex:none;display:grid;place-items:center;color:var(--muted)}
 .tab .fav img{width:16px;height:16px;border-radius:3px}
 .tab .dot{width:8px;height:8px;flex:none;border-radius:50%;background:var(--member,#0568dd)}
-.tab .who{flex:none;font-size:10.5px;line-height:1;padding:2.5px 5px;border-radius:99px;background:color-mix(in srgb,var(--member,#0568dd) 13%,transparent);color:var(--member,#0568dd);max-width:76px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tab .who{flex:none;width:18px;height:18px;border-radius:50%;overflow:hidden;display:grid;place-items:center;background:color-mix(in srgb,var(--member,#0568dd) 16%,transparent);color:var(--member,#0568dd);font-size:10px;line-height:1}
+.tab .who img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
 .tab .title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
 .tab .spin{width:13px;height:13px;flex:none;border-radius:50%;border:2px solid var(--tint);border-top-color:var(--accent);animation:spin .7s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}

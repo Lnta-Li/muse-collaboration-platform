@@ -122,7 +122,7 @@ function avatar(container,id){
    container.textContent=/^成员[A-Z]$/.test(name(id))?name(id).slice(-1):Array.from(name(id))[0]||'·'
    container.style.setProperty('--tone',String((list().findIndex(m=>m.id===id)*73+221)%360))
  }
- container.title=s.type==='chatgpt'?'ChatGPT':s.type==='gemini'?'Gemini':s.avatarFailures?'头像同步失败，稍后重试':s.avatar?'Muse 头像':'等待同步头像'
+ container.title=s.type==='chatgpt'?(s.name?'ChatGPT 用户头像':'ChatGPT'):s.type==='gemini'?(s.name?'Gemini 用户头像':'Gemini'):s.avatarFailures?'头像同步失败，稍后重试':s.avatar?'Muse 头像':'等待同步头像'
 }
 async function closeTab(id){
  const r=await call('close',{id});opened.delete(id)
@@ -269,7 +269,7 @@ function buildCard(id){
    const s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
    avatar(pic,id);title.textContent=title.title=name(id)
-   subtitle.textContent=subtitle.title=s.type==='chatgpt'?'ChatGPT 账号':s.type==='gemini'?'Gemini 账号':(s.email||(s.name?'已登录账号':'登录后同步Muse名字'))+(s.avatarFailures?' · 头像待重试':'')
+   subtitle.textContent=subtitle.title=s.type==='chatgpt'?(s.email||'ChatGPT 账号'):s.type==='gemini'?(s.email||'Gemini 账号'):(s.email||(s.name?'已登录账号':'登录后同步Muse名字'))+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=unread.get(id)?'新消息':label
    badge.className='badge '+(unread.get(id)?'new':color)
    const stale=s.state!=='已登录'||!s.at||now-s.at>(s.interval||600000)+120000

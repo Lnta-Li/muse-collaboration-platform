@@ -42,8 +42,9 @@ const logCrash=(kind,e)=>{try{fs.appendFileSync(path.join(home,'error.log'),
  JSON.stringify({at:new Date().toISOString(),kind,error:String(e&&e.stack||e)})+'\n')}catch{}}
 process.on('uncaughtException',e=>logCrash('uncaughtException',e))
 process.on('unhandledRejection',e=>logCrash('unhandledRejection',e))
-const {installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission,installUserAgentFallback}=require('./sessions.cjs')
+const {installDownloads,prefs,restrict,isMuse,initPermissions,getPermissions,setPermission,installUserAgentFallback,installRemoteDragGuard}=require('./sessions.cjs')
 installUserAgentFallback() // app ready/建窗前:UA 全帧(主+子 frame+请求头)一致,见 sessions.cjs
+installRemoteDragGuard() // 远程页 app-region:drag 中和:拖拽区只由本地外壳定义,见 sessions.cjs
 initPermissions(home)
 app.setPath('userData',home)
 app.setPath('sessionData',home)
@@ -58,7 +59,7 @@ if(!app.requestSingleInstanceLock()){app.quit();return}
 const url=pathToFileURL(path.join(__dirname,'workspace.html')).href
 const {Accounts}=require('./accounts.cjs')
 const {read,portrait,readProvider}=require('./reader.cjs')
-const {providerOf,validType,providerName}=require('./providers.cjs')
+const {providerOf,validType,providerName,cleanUserName}=require('./providers.cjs')
 const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
 const members=new Map(),sources=new Map()
@@ -638,6 +639,15 @@ function providerAvatar(m){
   }
   return faviconCacheData[icon]
 }
+// 头像单一数据源:真实头像(Muse blob / ChatGPT·Gemini 用户头像)优先,
+// 未登录/未读到时 ChatGPT/Gemini 用网站图标占位,Muse 无头像返回 null
+// (界面显示名字首字)。卡片/标签页/浏览器主页/设置全部消费这里。
+function memberAvatar(m){
+  if(!m)return null
+  if(m.avatar&&(m.snapshot?.avatarKind==='muse-blob-v2'||m.snapshot?.avatarKind==='provider-v1'))return m.avatar
+  if(m.type&&m.type!=='muse')return providerAvatar(m)
+  return null
+}
 function captureUi(){
  for(const [id,v] of memberViews.views){
    if(v.webContents.isDestroyed())continue
@@ -701,7 +711,7 @@ function notify(id,state){
 function snapshot(m){
  const {video:v,...info}=m.snapshot
  const {seen,...publicVideo}=v||{}
- return {...info,type:m.type||'muse',displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:(m.type&&m.type!=='muse')?providerAvatar(m):(m.snapshot.avatarKind==='muse-blob-v2'?m.avatar:null)}
+ return {...info,type:m.type||'muse',displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:memberAvatar(m)}
 }
 function update(m,q,avatar){
  if(closing||m.hidden)return
@@ -709,20 +719,35 @@ function update(m,q,avatar){
  // 登录态等变化只通知管理器,由它按当前策略判定是否补建保活页。
  memberViews.memberStateChanged()
 }
+const providerRealName=m=>m.snapshot?.nameSource==='provider'&&cleanUserName(m.snapshot.name)
 const runner=queue(async(id,job)=>{
  const m=members.get(id)
  if(!m||m.hidden||closing)return
  if(m.type&&m.type!=='muse'){
-   const data=await readProvider(m.partition,m.type,test?pathToFileURL(path.join(__dirname,'provider-test-'+m.type+'.html')).href:null).catch(()=>({state:'刷新失败'}))
+   const needIdentity=!providerRealName(m)||!m.avatar||m.snapshot.state==='需登录'
+     ||Date.now()-(m.snapshot.nameAt||0)>=6*HOUR
+   const data=await readProvider(m.partition,m.type,test?pathToFileURL(path.join(__dirname,'provider-test-'+m.type+'.html')).href:null,{needIdentity}).catch(()=>({state:'刷新失败'}))
    if(closing||m.hidden)return
-   const now=Date.now(),old=m.snapshot,q={...old,...data}
+   const now=Date.now(),old=m.snapshot
+   const {name,email,avatar,...fields}=data
+   const changed=!!(old.email&&email&&old.email.toLowerCase()!==email.toLowerCase())
+   const q={...(changed?{}:old),...fields}
+   if(changed){delete q.name;delete q.nameSource;delete q.avatarKind}
+   const cleanName=cleanUserName(name)
+   if(cleanName){q.name=cleanName;q.nameSource='provider';q.nameAt=now}
+   if(email)q.email=email
+   if(avatar)q.avatarKind='provider-v1'
+   // 已登出:清掉旧账号用户名/邮箱/头像,回到编号名+网站图标占位。
+   if(fields.state==='需登录'){delete q.name;delete q.nameSource;delete q.email;delete q.avatarKind}
    if(data.at){
      q.checked=now;q.failures=0
      for(const k of ['fiveHour','week'])if(data[k]!=null)q[k+'At']=data.at
      if(data.fiveHour==null&&old.fiveHour!=null){q.fiveHour=old.fiveHour;q.fiveReset=old.fiveReset;q.fiveResetAt=old.fiveResetAt;q.fiveHourAt=old.fiveHourAt||old.at}
      if(data.week==null&&old.week!=null){q.week=old.week;q.reset=old.reset;q.weekResetAt=old.weekResetAt;q.weekAt=old.weekAt||old.at}
    }else if(job.quota){q.checked=now;q.failures=(old.failures||0)+1}
-   update(m,q,m.avatar)
+   update(m,q,fields.state==='需登录'?null:avatar||(!changed?m.avatar:null))
+   // 身份变化同步到已打开的浏览器窗口(标签圆形头像/主页/标题)。
+   for(const entry of browserWindows.values()){sendTabs(entry);sendActive(entry)}
    return
  }
  const before=m.snapshot
@@ -774,6 +799,8 @@ function request(m,reason){
  if((!m.type||m.type==='muse')&&m.snapshot.portraitVersion!==2&&!runner.ids().includes(m.id))job.identity=true
  // Muse 名字缺失/旧账号名残留:启动即强制重读,不等手动刷新或小时周期。
  if((!m.type||m.type==='muse')&&!museNameOf(m.snapshot)&&m.snapshot.state!=='需登录'&&!runner.ids().includes(m.id)){job.identity=true;job.manual=true}
+ // ChatGPT/Gemini 真实用户名/头像缺失:启动/定时即补读,不等额度到期。
+ if(m.type&&m.type!=='muse'&&m.snapshot.state!=='需登录'&&(!providerRealName(m)||!m.avatar)&&!runner.ids().includes(m.id))job.identity=true
  runner.push(m.id,{...job,login:reason==='login'})
 }
 function schedule(){
@@ -788,6 +815,20 @@ function attach(m,wc){
    if(!test&&(!m.snapshot.at||m.snapshot.state==='需登录'||((!m.type||m.type==='muse')&&!m.avatar))&&!runner.ids().includes(m.id))request(m,'login')
  }})
  wc.on('did-start-navigation',e=>{if(e.isMainFrame&&!e.isSameDocument)ready=false})
+ if(m.type&&m.type!=='muse'){
+  // 登录后回到站点主页:自动读取真实用户名/头像(缺失或曾需登录时,
+  // 120 秒节流防导航连发;读到后条件不成立,不再触发)。
+  wc.on('did-navigate',(_e,u)=>{
+   try{
+    if(new URL(u).origin!==new URL(providerOf(m.type).home).origin)return
+   }catch{return}
+   if(m.snapshot.state!=='需登录'&&providerRealName(m)&&m.avatar)return
+   if(Date.now()-(m._identityReqAt||0)<120000)return
+   m._identityReqAt=Date.now()
+   if(!test&&!runner.ids().includes(m.id))request(m,'login')
+   else if(!test)setTimeout(()=>{if(!runner.ids().includes(m.id))request(m,'login')},15000)
+  })
+ }
  wc.once('destroyed',()=>sources.delete(wc.id))
 }
 ipcMain.on('muse-signal',(e,type,value)=>{
@@ -1246,7 +1287,11 @@ function validMuseName(name){
 }
 function museNameOf(s){return s&&s.nameSource==='muse'&&validMuseName(s.name)?s.name:''}
 function displayName(m){
- if(m&&m.type&&m.type!=='muse')return providerName(m.type,[...members.values()],m.id)
+ if(m&&m.type&&m.type!=='muse'){
+  // 真实用户名优先;未登录/未读到才用编号占位名(ChatGPT01/Gemini01)。
+  const real=providerRealName(m)
+  return real||providerName(m.type,[...members.values()],m.id)
+ }
  const s=m?.snapshot||{}
  const muse=museNameOf(s)
  if(muse)return muse
@@ -1294,7 +1339,7 @@ function sendTo(entry,state){
 function sendTabs(entry,force=false){
  const payload={activeTabId:entry.activeTabId,tabs:entry.tabs.map(t=>({
    id:t.id,title:t.title||'新建网页',url:t.hasPage&&!t.view.webContents.isDestroyed()?t.view.webContents.getURL():'',
-   member:displayName(t.member),color:memberColor(t.member),
+   member:displayName(t.member),avatar:memberAvatar(t.member),color:memberColor(t.member),
    favicon:t.favicon||'',loading:!!t.loading,muted:!!t.muteState?.muted}))}
  const sig=JSON.stringify(payload)
  if(sig===entry._tabsSig)return
@@ -1313,7 +1358,7 @@ function sendActive(entry){
  const url=tab.hasPage&&wc.getURL()!=='about:blank'?wc.getURL():''
  const payload={url,hasPage:tab.hasPage,error:!!tab.error,loading:!!tab.loading,
    zoom:Math.round(wc.getZoomFactor()*100),member:displayName(tab.member),
-   avatar:(tab.member.type&&tab.member.type!=='muse')?providerAvatar(tab.member):(tab.member.snapshot?.avatarKind==='muse-blob-v2'?(tab.member.avatar||null):null),
+   avatar:memberAvatar(tab.member),
    favorite:url?browserStore.isFavorite(tab.member.id,url):false,
    favorites:browserStore.favorites(tab.member.id),
    canBack:nav?nav.canGoBack():false,canForward:nav?nav.canGoForward():false}
@@ -1445,7 +1490,7 @@ function detachTab(entry,tabId){
  const [tab]=entry.tabs.splice(i,1)
  try{entry.win.contentView.removeChildView(tab.view)}catch{}
  try{entry.floatWin?.contentView.removeChildView(tab.view)}catch{}
- const target=createBrowserWindow({owner:entry.owner,aiMemberId:entry.aiMemberId})
+ const target=createBrowserWindow({owner:entry.owner})
  tab.muteState=winPolicy.inheritMuteState(tab.muteState) // 分离窗口继承该标签当前静音决定,不重置默认
  // 分离到新前台窗口:frontZoom 保留为该标签前台偏好,稍后 fitBrowser 后
  // 由 applyEntryZoom(target) 按前台模式重申(未进悬浮且无记忆时回 100%)
@@ -2005,7 +2050,7 @@ function createBrowserWindow(opts={}){
    icon:currentWindowIcon(),autoHideMenuBar:true,
    webPreferences:{...safe,partition:'local-shell',preload:path.join(__dirname,'browser-preload.cjs'),additionalArguments:['--app-theme='+ui.settings.theme]}})
  bw.removeMenu()
- const entry={win:bw,owner:opts.owner==='ai'?'ai':'user',aiMemberId:opts.aiMemberId||null,tabs:[],activeTabId:null,findOpen:false,chromeH:88,mode:'front',paused:false,operating:0,session:false,sessionTimer:null,floatWin:null,lockView:null,capsuleView:null,floatTopView:null,savedBounds:null,floatBounds:null,userMinimized:false,pendingMode:null,_presentTimer:null}
+ const entry={win:bw,owner:opts.owner==='ai'?'ai':'user',tabs:[],activeTabId:null,findOpen:false,chromeH:88,mode:'front',paused:false,operating:0,session:false,sessionTimer:null,floatWin:null,lockView:null,capsuleView:null,floatTopView:null,savedBounds:null,floatBounds:null,userMinimized:false,pendingMode:null,_presentTimer:null}
  entry.send=state=>sendTo(entry,state)
  entry.fit=()=>fitBrowser(entry)
  entry.activateTab=(tabId,focus=false)=>activateTab(entry,tabId,focus)
@@ -2057,12 +2102,12 @@ function openBrowser(m,url,opts={}){
  let entry=null,isNew=false,reused=false
  if(!opts.newWindow){
    const list=[...browserWindows.values()].filter(b=>!b.win.isDestroyed())
-   // 所有权隔离:AI 只复用自己的 AI 窗口(按成员),用户只复用用户窗口;登录态同成员分区共享
-   entry=auto
-     ?list.filter(b=>b.owner==='ai'&&b.aiMemberId===m.id).at(-1)||null
-     :list.filter(b=>b.owner!=='ai').at(-1)||null
+   // 统一窗口:窗口只按所有权分用户/AI 两类,永不按成员分窗——不同
+   // 成员的新标签都进同一个内建浏览器窗口,身份靠标签圆形头像区分;
+   // 登录态仍按成员分区隔离。用户/AI 分开是焦点与锁定隔离,不是成员隔离。
+   entry=list.filter(b=>auto?b.owner==='ai':b.owner!=='ai').at(-1)||null
  }
- if(!entry){entry=createBrowserWindow(auto?{owner:'ai',aiMemberId:m.id}:{});isNew=true}
+ if(!entry){entry=createBrowserWindow(auto?{owner:'ai'}:{});isNew=true}
  const activate=opts.activate!==false
  let tab=null
  const reuseTab=auto&&opts.reuse?entry.tabs.find(t=>t.id!==entry.activeTabId&&t.member===m):null
@@ -2437,7 +2482,7 @@ ipcMain.handle('browser',async(e,d)=>{
 function resolveAutomationTab(m,d){
  if(d.tabId){
    for(const entry of browserWindows.values()){
-     if(entry.owner!=='ai'||entry.aiMemberId!==m.id)continue
+     if(entry.owner!=='ai')continue
      const tab=entry.tabs.find(t=>t.id===d.tabId)
      if(tab)return tab.member===m?{entry,tab}:null
    }
@@ -2445,7 +2490,7 @@ function resolveAutomationTab(m,d){
  }
  const mine=[]
  for(const entry of browserWindows.values()){
-   if(entry.owner!=='ai'||entry.aiMemberId!==m.id)continue
+   if(entry.owner!=='ai')continue
    for(const tab of entry.tabs)if(tab.member===m&&!tab.view.webContents.isDestroyed())mine.push({entry,tab})
  }
  if(!mine.length)return null
@@ -2460,7 +2505,7 @@ function resolveAutomationTab(m,d){
 function listAutomationTabs(m){
  const out=[]
  for(const entry of browserWindows.values()){
-   if(entry.owner!=='ai'||entry.aiMemberId!==m.id)continue
+   if(entry.owner!=='ai')continue
    for(const tab of entry.tabs)if(tab.member===m&&!tab.view.webContents.isDestroyed())
      out.push({tabId:tab.id,member:m.code,label:displayName(m),url:tab.view.webContents.getURL(),
        title:tab.title,active:entry.activeTabId===tab.id,owner:'ai',muted:tabMuted(tab)})
@@ -2511,7 +2556,7 @@ app.whenReady().then(async()=>{
      try{startSession(entry)}catch(e){logCrash('prepare-session',e)}
    },
    peekPaused:m=>{for(const b of browserWindows.values())
-     if(b.owner==='ai'&&b.aiMemberId===m.id&&!b.win.isDestroyed()&&b.paused)return true;return false},
+     if(b.owner==='ai'&&!b.win.isDestroyed()&&b.paused&&b.tabs.some(t=>t.member===m))return true;return false},
    finishAutomation:entry=>{
      // 操作结束/报错/超时都不改音量:静音与否由用户决定,Agent 不覆盖
      entry.operating=Math.max(0,entry.operating-1)

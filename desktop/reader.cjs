@@ -1,8 +1,8 @@
 'use strict'
-const {BrowserWindow}=require('electron')
+const {BrowserWindow,nativeImage,session}=require('electron')
 const {prefs,restrict,isMuse}=require('./sessions.cjs')
 const {parseUsage,parseWham,parseGeminiUsage}=require('./quota.cjs')
-const {providerOf}=require('./providers.cjs')
+const {providerOf,cleanUserName,parseAccountLabel}=require('./providers.cjs')
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 // This function runs only in the isolated, off-screen settings reader.
 function inspect(){
@@ -217,11 +217,64 @@ async function read(partition,fixture,job){
   }catch{return {...ret,...(job.quota&&!ret.at?{state:'刷新失败'}:{})}}
   finally{clearTimeout(timer);if(!w.isDestroyed())w.destroy()}
 }
+// ChatGPT/Gemini 真实身份:用户名/邮箱/头像与额度同一次离屏读取带回,
+// 存入 snapshot 后全应用只消费 displayName/memberAvatar 单一数据源。
+// 头像在主进程用该成员分区 session 下载(带登录态),统一转 128px PNG
+// data URL 落盘;只接受 https 公网图片,限 2MB,失败返回空不拖垮额度。
+async function fetchAvatar(partition,url,referer){
+  try{
+    const u=new URL(String(url||''))
+    if(u.protocol!=='https:'||!u.hostname.includes('.')||u.hostname==='localhost')return ''
+    const res=await session.fromPartition(partition).fetch(u.href,
+      {headers:{Accept:'image/avif,image/webp,image/png,image/jpeg,image/*,*/*;q=0.8',
+        ...(referer?{Referer:referer}:{})}})
+    if(!res.ok)return ''
+    const type=res.headers.get('content-type')||''
+    if(type&&!/^image\//i.test(type))return ''
+    const buf=Buffer.from(await res.arrayBuffer())
+    if(!buf.length||buf.length>2*1024*1024)return ''
+    const img=nativeImage.createFromBuffer(buf)
+    if(img.isEmpty())return ''
+    const png=img.resize({width:128,height:128}).toPNG()
+    return png.length<300000?'data:image/png;base64,'+png.toString('base64'):''
+  }catch{return ''}
+}
+// Gemini 页眉 Google 账号按钮:aria-label 含用户名+邮箱,按钮内 img 是
+// 用户头像。只读 DOM,不点开菜单。String.raw 保住正则转义(模板字面量
+// 里 \s 会被吃掉,曾导致账号按钮永远匹配不上)。
+const GEMINI_IDENTITY_JS=String.raw`(()=>{
+  const out={label:'',avatarUrl:''}
+  for(const b of document.querySelectorAll('button,[role=button],a,[aria-label]')){
+    const label=b.getAttribute('aria-label')||''
+    if(!label)continue
+    if(!/Google\s*(账号|帳號|帐号|账户|帳戶|Account)/i.test(label)&&!/@/.test(label))continue
+    if(!out.label)out.label=label
+    const img=b.querySelector&&b.querySelector('img')
+    if(img&&!out.avatarUrl)out.avatarUrl=img.currentSrc||img.src||''
+    if(out.label&&out.avatarUrl)break
+  }
+  if(!out.avatarUrl){
+    const img=[...document.querySelectorAll('img')].find(i=>/googleusercontent\.com/.test(i.currentSrc||i.src||'')
+      &&i.getBoundingClientRect().width>0&&i.getBoundingClientRect().width<=96)
+    if(img)out.avatarUrl=img.currentSrc||img.src||''
+  }
+  return out
+})()`
+async function geminiIdentity(wc,partition){
+  try{
+    const raw=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:GEMINI_IDENTITY_JS}])
+    if(!raw)return {}
+    const parsed=parseAccountLabel(raw.label)||{}
+    const avatar=raw.avatarUrl?await fetchAvatar(partition,raw.avatarUrl,'https://gemini.google.com/'):''
+    return {...(parsed.name?{name:parsed.name}:{}),...(parsed.email?{email:parsed.email}:{}),
+      ...(avatar?{avatar}:{})}
+  }catch{return {}}
+}
 // ChatGPT/Gemini 额度:离屏窗同分区登录态读取,只回百分比/重置,不回凭据。
 // ChatGPT:页内取 /api/auth/session 的 accessToken 后调 wham/usage
 // (primary=5小时,secondary=周);token 只在页面内使用,不出页面。
 // Gemini:打开 /usage 页解析 Current usage / Weekly limit 文本。
-async function readProvider(partition,type,fixture){
+async function readProvider(partition,type,fixture,opts={}){
   const provider=providerOf(type)
   const w=new BrowserWindow({show:false,width:1280,height:900,skipTaskbar:true,focusable:false,
     webPreferences:{...prefs(partition),backgroundThrottling:false}})
@@ -235,7 +288,9 @@ async function readProvider(partition,type,fixture){
       await wait(300)
       const text=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'document.body?document.body.innerText:""'}])
       const q=type==='gemini'?parseGeminiUsage(text):parseWham(JSON.parse(text||'null'))
-      return q?{...q,at:Date.now(),state:'已登录'}:{state:'未读到额度'}
+      if(!q)return {state:'未读到额度'}
+      const idn=type==='gemini'?await geminiIdentity(wc,partition):{}
+      return {...q,...idn,at:Date.now(),state:'已登录'}
     }
     if(type==='chatgpt'){
       await wc.loadURL('https://chatgpt.com/')
@@ -249,18 +304,62 @@ async function readProvider(partition,type,fixture){
           try{
             const s=await (await fetch('/api/auth/session',{credentials:'include'})).json().catch(()=>null)
             if(!s||!s.accessToken)return {login:true}
+            const identity=s.user?{name:s.user.name||'',email:s.user.email||'',avatarUrl:s.user.image||''}:{}
             const headers={Authorization:'Bearer '+s.accessToken,originator:'codex_cli_rs'}
             const acct=s.account&&s.account.id||s.user&&s.user.id
             if(acct)headers['chatgpt-account-id']=acct
             const r=await fetch('/backend-api/wham/usage',{credentials:'include',headers})
-            if(!r.ok)return {status:r.status}
-            return {usage:await r.json()}
+            if(!r.ok)return {status:r.status,identity}
+            return {usage:await r.json(),identity}
           }catch(e){return {error:String(e&&e.message||e)}}
         })()`}]).catch(()=>null)
         if(data&&data.login)return {state:'需登录'}
-        if(data&&data.usage){
-          const q=parseWham(data.usage)
-          if(q)return {...q,at:Date.now(),state:'已登录'}
+        if(data&&(data.usage||data.status)){
+          const raw=data.identity||{}
+          const name=cleanUserName(raw.name)
+          let avatar=raw.avatarUrl?await fetchAvatar(partition,raw.avatarUrl,'https://chatgpt.com/'):''
+          if(!avatar){
+            // session 无头像图(首字母头像等)时从页面侧栏个人资料区取 img。
+            const dom=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:String.raw`(()=>{
+              const imgs=[...document.querySelectorAll('img')]
+              const cand=imgs.find(i=>{
+                const r=i.getBoundingClientRect()
+                return r.width>=20&&r.width<=64&&i.naturalWidth>0
+                  &&Math.abs(r.width-r.height)<=4
+                  &&(r.y>innerHeight-220||/user|profile|头像|account/i.test(i.alt||''))
+              })
+              let candData=''
+              if(cand&&!/^https:/.test(cand.currentSrc||cand.src||'')){
+                try{
+                  const c=document.createElement('canvas');c.width=c.height=128
+                  c.getContext('2d').drawImage(cand,0,0,128,128)
+                  candData=c.toDataURL('image/png')
+                }catch{}
+              }
+              let bg=''
+              if(!cand){
+                for(const el of document.querySelectorAll('button,[role=button]')){
+                  const r=el.getBoundingClientRect()
+                  if(r.y<innerHeight-220||r.width>320)continue
+                  const m=getComputedStyle(el).backgroundImage.match(/url\(["']?(https:[^"')]+)/)
+                  if(m){bg=m[1];break}
+                  const child=el.querySelector('*')
+                  if(child){const m2=getComputedStyle(child).backgroundImage.match(/url\(["']?(https:[^"')]+)/)
+                    if(m2){bg=m2[1];break}}
+                }
+              }
+              return {url:candData||(cand&&/^https:/.test(cand.currentSrc||cand.src||'')?(cand.currentSrc||cand.src):bg)}
+            })()`}]).catch(()=>null)
+            if(dom?.url&&dom.url.startsWith('data:image/png;base64,')&&dom.url.length<300000)avatar=dom.url
+            else if(dom?.url)avatar=await fetchAvatar(partition,dom.url,'https://chatgpt.com/')
+          }
+          const idn={...(name?{name}:{}),
+            ...(typeof raw.email==='string'&&/^[^@\s]+@[^@\s]+$/.test(raw.email)?{email:raw.email}:{}),
+            ...(avatar?{avatar}:{})}
+          const q=data.usage?parseWham(data.usage):null
+          if(q)return {...q,...idn,at:Date.now(),state:'已登录'}
+          // 额度没读到但身份已确认登录:身份照常带回,不让头像/名字等额度。
+          if(idn.name||idn.email)return {...idn,state:'未读到额度'}
           return {state:'未读到额度'}
         }
       }
@@ -276,7 +375,21 @@ async function readProvider(partition,type,fixture){
       if(!/^https:\/\/gemini\.google\.com\//.test(url))continue
       const text=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'document.body?document.body.innerText:""'}]).catch(()=>'')
       const q=parseGeminiUsage(text)
-      if(q)return {...q,at:Date.now(),state:'已登录'}
+      if(q){
+        let idn=await geminiIdentity(wc,partition)
+        if(opts.needIdentity&&!idn.name){
+          // /usage 页眉没有账号按钮时去主页读一次(仅身份缺失时,不拖慢常规额度刷新)。
+          try{
+            await wc.loadURL('https://gemini.google.com/app')
+            for(let k=0;k<6&&!idn.name;k++){
+              await wait(k===0?2500:1200)
+              if(wc.isDestroyed()||!/^https:\/\/gemini\.google\.com\//.test(wc.getURL()))break
+              idn=await geminiIdentity(wc,partition)
+            }
+          }catch{}
+        }
+        return {...q,...idn,at:Date.now(),state:'已登录'}
+      }
       if(/sign in|登录/i.test(text)&&i>4)return {state:'需登录'}
     }
     return {state:'未读到额度'}

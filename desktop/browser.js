@@ -116,14 +116,14 @@ function renderTabs(){
    const el=document.createElement('div')
    el.setAttribute('role','tab');el.dataset.tabId=t.id
    const fav=document.createElement('span');fav.className='fav'
-   const who=document.createElement('span');who.className='who'
+   const who=document.createElement('span');who.className='who';who.setAttribute('aria-hidden','true')
    const title=document.createElement('span');title.className='title'
    const mute=document.createElement('span');mute.className='mute';mute.title='已静音 · 右键标签可开启声音';mute.hidden=true
    icon(mute,'mute',13)
    const close=document.createElement('button');close.className='close';close.title='关闭标签页 · Ctrl W';close.setAttribute('aria-label','关闭标签页')
    icon(close,'close',11)
    el.append(fav,who,title,mute,close)
-   rec={el,fav,who,title,mute,close,favKey:'',member:'',titleText:'',tip:'',muted:null}
+   rec={el,fav,who,title,mute,close,favKey:'',member:'',avatarKey:'',titleText:'',tip:'',muted:null}
    tabEls.set(t.id,rec)
    close.onclick=e=>{e.stopPropagation();cmd({op:'closeTab',tabId:t.id})}
    el.onclick=()=>{if(t.id!==activeTabId)cmd({op:'activateTab',tabId:t.id})}
@@ -144,7 +144,14 @@ function renderTabs(){
    else if(t.favicon){const img=document.createElement('img');img.src=t.favicon;img.alt='';fav.replaceChildren(img)}
    else{fav.replaceChildren();delete fav.dataset.icon;icon(fav,'globe',16)}
   }
-  if(rec.member!==t.member){rec.member=t.member;who.textContent=t.member}
+  // 身份标记:圆形头像(真实头像优先,未登录为网站图标),不再用蓝色文字胶囊;
+  // 成员名在标签 tooltip 里。无头像时显示名字首字圆。
+  const avatarKey=(t.avatar||'')+'|'+t.member
+  if(rec.avatarKey!==avatarKey){
+   rec.avatarKey=avatarKey;rec.member=t.member;who.title=t.member
+   if(t.avatar){const img=document.createElement('img');img.src=t.avatar;img.alt='';who.replaceChildren(img)}
+   else who.textContent=Array.from(t.member||'·')[0]||'·'
+  }
   const tt=t.title||'新建网页'
   if(rec.titleText!==tt){rec.titleText=tt;title.textContent=tt}
   // 仅顺序变化时才移动节点,避免整排重排闪烁
