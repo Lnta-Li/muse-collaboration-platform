@@ -53,3 +53,55 @@ function remaining(v,now=Date.now()){
   return Math.max(25,100-25*Math.ceil(4*v.seconds/v.capacity))
 }
 module.exports={parseUsage,exhausted,video,result,remaining,WEEK}
+// ChatGPT wham/usage:rate_limit.primary_window=5小时(18000s),
+// secondary_window=周(604800s),按 limit_window_seconds 分类,不靠位置。
+function parseWham(data){
+  const rl=data&&data.rate_limit
+  if(!rl)return null
+  const out={}
+  for(const w of [rl.primary_window,rl.secondary_window]){
+    if(!w||!Number.isFinite(w.used_percent))continue
+    const used=Math.max(0,Math.min(100,w.used_percent))
+    const resetAt=Number.isFinite(w.reset_at)?w.reset_at*1000:null
+    if(w.limit_window_seconds===18000){out.fiveHour=used;out.fiveResetAt=resetAt}
+    else if(w.limit_window_seconds===604800){out.week=used;out.weekResetAt=resetAt}
+  }
+  if(out.fiveHour==null&&rl.primary_window&&Number.isFinite(rl.primary_window.used_percent)){
+    out.fiveHour=Math.max(0,Math.min(100,rl.primary_window.used_percent))
+    out.fiveResetAt=Number.isFinite(rl.primary_window.reset_at)?rl.primary_window.reset_at*1000:null
+  }
+  if(out.week==null&&rl.secondary_window&&Number.isFinite(rl.secondary_window.used_percent)){
+    out.week=Math.max(0,Math.min(100,rl.secondary_window.used_percent))
+    out.weekResetAt=Number.isFinite(rl.secondary_window.reset_at)?rl.secondary_window.reset_at*1000:null
+  }
+  return out.fiveHour==null&&out.week==null?null:out
+}
+// Gemini gemini.google.com/usage 页面文本:
+// Current usage: 0% used · Resets at 4:22 p.m.
+// Weekly limit: 6% used · Resets November 16 at 7:22 a.m.
+// 中文:当前使用量/每周限额,已使用 x%,重置时间...
+function parseGeminiUsage(text){
+  if(!text)return null
+  const s=String(text)
+  const grab=(labels)=>{
+    for(const label of labels){
+      const i=s.toLowerCase().indexOf(label.toLowerCase())
+      if(i<0)continue
+      const seg=s.slice(i,i+220)
+      const m=seg.match(/(\d+(?:\.\d+)?)\s*%/)
+      if(!m)continue
+      const r=seg.match(/(?:resets?(?:\s+at|\s+on)?|重置(?:时间)?(?:为|于|:|：)?)\s*([^\n·|]{1,48})/i)
+      return {used:Math.max(0,Math.min(100,+m[1])),reset:r?r[1].trim():''}
+    }
+    return null
+  }
+  const five=grab(['Current usage','当前使用量','当前用量','5-hour','5 小时','5小时'])
+  const week=grab(['Weekly limit','每周限额','每周限制','周限额','Weekly usage'])
+  if(!five&&!week)return null
+  const out={}
+  if(five){out.fiveHour=five.used;out.fiveReset=five.reset}
+  if(week){out.week=week.used;out.reset=week.reset}
+  return out
+}
+module.exports.parseWham=parseWham
+module.exports.parseGeminiUsage=parseGeminiUsage

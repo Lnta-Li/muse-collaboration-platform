@@ -34,8 +34,14 @@ const now=Date.now()
 async function suite(home){
  const {Downloads,unique,ordinary,filename}=require('./downloads.cjs')
  const {AccountAlerts}=require('./alerts.cjs')
- const {parseUsage}=require('./quota.cjs')
+ const {parseUsage,parseWham,parseGeminiUsage}=require('./quota.cjs')
+ const {providerName}=require('./providers.cjs')
  assert.equal(parseUsage(['使用情况','重置时间：12月28日 12:30','已使用 77%']).reset,'12月28日 12:30')
+ assert.equal(parseWham({rate_limit:{primary_window:{used_percent:24,limit_window_seconds:18000,reset_at:1798700000},secondary_window:{used_percent:50,limit_window_seconds:604800,reset_at:1799000000}}}).fiveHour,24)
+ assert.equal(parseWham({rate_limit:{primary_window:{used_percent:24,limit_window_seconds:18000},secondary_window:{used_percent:50,limit_window_seconds:604800}}}).week,50)
+ assert.deepEqual(parseGeminiUsage('Current usage: 12% used · Resets at 4:22 p.m.\nWeekly limit: 34% used · Resets November 16 at 7:22 a.m.'),{fiveHour:12,fiveReset:'4:22 p.m.',week:34,reset:'November 16 at 7:22 a.m.'})
+ assert.equal(providerName('chatgpt',[{id:'a',type:'chatgpt'},{id:'b',type:'gemini'},{id:'c',type:'chatgpt'}],'c'),'ChatGPT02')
+ assert.equal(providerName('gemini',[{id:'b',type:'gemini'}],'b'),'Gemini01')
  const manager=new Downloads(home,home,{},()=>{})
  assert.equal(manager.state().ask,true)
  manager.configure({ask:false})
@@ -159,6 +165,91 @@ let nv=result(null,evt);assert.equal(nv.confirmed,now);assert.equal(nv.seconds,e
  vault.siteRemove(a.id,'https://muse.ai',legacyCred.login)
  assert.equal(vault.siteGet(a.id,'https://muse.ai'),null)
  assert.throws(()=>new Vault(home,{isEncryptionAvailable:()=>false}).siteSave(a.id,'https://muse.ai',legacyCred))
+ // 成员后台节流:默认开启(旧行为),旧存档无此键/非法值都归一为开启,用户关闭后保留。
+ const {GENERAL_DEFAULTS,normalizeGeneral,setGeneral}=require('./app-settings.cjs')
+ assert.equal(GENERAL_DEFAULTS.memberThrottle,true,'member throttle defaults on')
+ assert.equal(normalizeGeneral(null).memberThrottle,true,'missing settings default on')
+ assert.equal(normalizeGeneral({theme:'dark'}).memberThrottle,true,'legacy archive without key defaults on')
+ assert.equal(normalizeGeneral({memberThrottle:false}).memberThrottle,false,'user off retained')
+ assert.equal(normalizeGeneral({memberThrottle:'off'}).memberThrottle,true,'invalid value falls back on')
+ assert.equal(setGeneral({memberThrottle:true},'memberThrottle',false).memberThrottle,false,'set off')
+ assert.equal(setGeneral({memberThrottle:false},'memberThrottle',true).memberThrottle,true,'set on')
+ assert.throws(()=>setGeneral({},'memberThrottle','yes'),'non-boolean rejected')
+ console.log('PASS member background throttle setting: default on, legacy/invalid normalize, toggle persists')
+ // 成员视图统一管理器:放置计划/错峰建页/层级/防抖/净零取消/退出触发。
+ {
+  const {MemberViewManager,planPlacements}=require('./member-views.cjs')
+  const B={x:0,y:42,width:1000,height:800}
+  const ms=[{id:'a',loggedIn:true,exists:true},{id:'b',loggedIn:true,exists:false},
+   {id:'c',loggedIn:false,exists:false},{id:'d',loggedIn:true,exists:false}]
+  let plan=planPlacements({members:ms,activeId:null,throttleOn:false,closedByUser:new Set(['d']),bounds:B})
+  assert.deepEqual(plan.map(p=>[p.id,p.create,p.attached,p.visible,p.bounds.x]),
+   [['a',false,true,true,1000],['b',true,true,true,1000],['c',false,false,true,0],['d',false,false,true,0]],
+   'keepalive center: logged-in attached+visible under shell (offset), login-needed/user-closed not created')
+  plan=planPlacements({members:ms,activeId:'a',throttleOn:false,closedByUser:new Set(),bounds:B})
+  assert(plan.every(p=>p.visible&&p.bounds.x===0),'keepalive with active: all visible stacked at member bounds')
+  assert.equal(plan[0].layer,'top')
+  plan=planPlacements({members:ms,activeId:'a',throttleOn:true,closedByUser:new Set(),bounds:B})
+  assert.deepEqual(plan.map(p=>[p.attached,p.throttling,p.create]),
+   [[true,true,false],[false,true,false],[false,true,false],[false,true,false]],
+   'throttle on: only active attached, backgrounds detached+throttled, none created')
+  // 管理器行为:假视图/假时钟
+  const timers=new Map();let seq=0,now=0
+  const fakeSet=(fn,ms)=>{const id=++seq;timers.set(id,{fn,at:now+ms});return id}
+  const fakeClear=id=>timers.delete(id)
+  const advance=ms=>{now+=ms;for(const [id,t] of [...timers])if(t.at<=now){timers.delete(id);t.fn()}}
+  const ops=[];const children=[]
+  const host={isDestroyed:()=>false,contentView:{
+   addChildView:(v,i)=>{ops.push(['add',v.id,i]);children.splice(i??children.length,0,v.id)},
+   removeChildView:v=>{ops.push(['remove',v.id]);const i=children.indexOf(v.id);if(i>=0)children.splice(i,1)}}}
+  const members=[{id:'a'},{id:'b'},{id:'c'}]
+  let desired=false;const appliedLog=[]
+  const mgr=new MemberViewManager({host:()=>host,members:()=>members,
+   isLoggedIn:m=>m.id!=='c',desiredThrottle:()=>desired,bounds:()=>B,
+   onAppliedThrottle:on=>appliedLog.push(on),
+   setTimeout:fakeSet,clearTimeout:fakeClear,
+   createView:(m,{throttling})=>{ops.push(['create',m.id,throttling]);return {id:m.id,
+    setVisible:v=>ops.push(['visible',m.id,v]),setBounds:b=>ops.push(['bounds',m.id,b.x]),
+    webContents:{isDestroyed:()=>false,setBackgroundThrottling:t=>ops.push(['throttle',m.id,t]),
+     focus:()=>ops.push(['focus',m.id]),stopFindInPage:()=>{},close:()=>ops.push(['close',m.id])}}}})
+  mgr.start()
+  assert.deepEqual([...mgr.views.keys()],['a'],'stagger: first keepalive page created immediately')
+  advance(300)
+  assert.deepEqual([...mgr.views.keys()],['a','b'],'stagger: next page after interval, login-needed never')
+  assert.deepEqual(children,['a','b'],'keepalive pages attached under shell')
+  assert(!ops.some(o=>o[0]==='visible'&&o[2]===false),'member views never setVisible(false)')
+  mgr.select(members[1])
+  assert.deepEqual(children,['a','b'],'active member on top, background visible beneath')
+  assert(ops.some(o=>o[0]==='bounds'&&o[1]==='a'&&o[2]===0),'background back to member bounds under active')
+  mgr.showShell()
+  assert(ops.filter(o=>o[0]==='bounds').at(-1).join()===['bounds','b',1000].join(),'shell top: pages offset under shell, same size')
+  // 防抖:切到开启只登记,5 秒内不动页面;切回原值净零取消
+  const opsBefore=ops.length
+  desired=true;mgr.desiredChanged()
+  assert.equal(mgr.pending,true);advance(4999)
+  assert.equal(mgr.appliedThrottle,false,'pending not applied before debounce/exit')
+  assert.equal(ops.length,opsBefore,'no page churn while pending')
+  desired=false;mgr.desiredChanged();advance(10000)
+  assert.equal(mgr.pending,false);assert.equal(ops.length,opsBefore,'net-zero toggle cancels with zero page churn')
+  assert.deepEqual(appliedLog,[],'net-zero never applies')
+  // 退出设置触发:立即应用开启 -> 后台 detach+节流,页面不销毁
+  desired=true;mgr.desiredChanged();mgr.applyPending()
+  assert.equal(mgr.appliedThrottle,true);assert.deepEqual(children,[],'throttle on detaches backgrounds in center')
+  assert.equal(mgr.views.size,2,'views retained, not destroyed')
+  assert(ops.some(o=>o[0]==='throttle'&&o[2]===true),'background throttling restored on apply')
+  // 5 秒防抖触发:切回关闭,到期自动应用 -> 重新挂载保活
+  desired=false;mgr.desiredChanged();advance(5000)
+  assert.equal(mgr.appliedThrottle,false);assert.deepEqual(children,['a','b'],'debounce expiry reapplies keepalive')
+  assert.deepEqual(appliedLog,[true,false],'applied transitions notified once each')
+  // 用户关闭的标签不自动重建;再次应用保活(开关往返)后恢复
+  mgr.close('b');assert.deepEqual(children,['a'])
+  mgr.memberStateChanged();advance(1000)
+  assert(!mgr.views.has('b'),'user-closed tab not auto-recreated while keepalive')
+  desired=true;mgr.desiredChanged();mgr.applyPending()
+  desired=false;mgr.desiredChanged();mgr.applyPending();advance(300)
+  assert(mgr.views.has('b'),'toggling keepalive back on restores user-closed tab')
+  console.log('PASS member view manager: plan/stagger/stacking/debounce/net-zero/exit-apply/user-closed')
+ }
  console.log('PASS unified vault: legacy muse cred migrated to muse.ai site entry, isolation, backup, no plaintext')
 }
 const home=fs.mkdtempSync(path.join(__dirname,'tmp-core-'))

@@ -54,7 +54,8 @@ async function main(){
   // 通用 V1.7.17:无成员卡片尺寸/快捷方式,有外观主题/关闭按钮动作/开机自启动
   const generalText=await p.evaluate(()=>document.querySelector('#settingsPage').textContent)
   assert(!generalText.includes('成员卡片尺寸')&&!generalText.includes('快捷方式'),'general old items removed')
-  for(const t of ['外观主题','关闭按钮动作','开机自启动','静默启动','最小化到系统托盘','直接退出程序','跟随系统'])
+  for(const t of ['外观主题','关闭按钮动作','开机自启动','静默启动','最小化到系统托盘','直接退出程序','跟随系统',
+    '成员后台节流','开启时，后台成员页被节流以节省资源，可能延迟接收信息','关闭时，所有成员标签在后台持续保活并保持连接、实时接收信息，内存与耗电会增加'])
     assert(generalText.includes(t),'general has '+t)
   // 主题切换持久化:选深色 -> ui-state.json 落盘;再切回跟随系统
   await p.getByLabel('外观主题').selectOption('dark');await sleep(500)
@@ -93,6 +94,24 @@ async function main(){
   assert.equal(uiState.settings.autoLaunch,false,'autoLaunch off persisted')
   assert.equal(uiState.settings.silentStart,true,'silentStart value retained while hidden')
   console.log('PASS general settings persistence (theme/closeAction/autoLaunch/silentStart conditional)')
+  // 成员后台节流:默认开启,行左对齐,切换持久化(关=保活,开=恢复节流)
+  assert.equal(await p.getByLabel('成员后台节流').isChecked(),true,'member throttle defaults on')
+  const throttleGeo=await p.evaluate(()=>{const row=l=>document.querySelector('[aria-label="'+l+'"]').closest('.permRow')
+    const a=row('开机自启动'),t=row('成员后台节流')
+    return {aLeft:a.getBoundingClientRect().left,tLeft:t.getBoundingClientRect().left,
+      aText:a.querySelector('.permText').getBoundingClientRect().left,
+      tText:t.querySelector('.permText').getBoundingClientRect().left,
+      aPad:getComputedStyle(a).paddingLeft,tPad:getComputedStyle(t).paddingLeft}})
+  assert(Math.abs(throttleGeo.aLeft-throttleGeo.tLeft)<0.5&&Math.abs(throttleGeo.aText-throttleGeo.tText)<0.5,
+    'member throttle row left-aligned '+JSON.stringify(throttleGeo))
+  assert.equal(throttleGeo.tPad,throttleGeo.aPad,'member throttle row same left padding')
+  await p.getByLabel('成员后台节流').click();await sleep(500)
+  uiState=JSON.parse(fs.readFileSync(path.join(home,'ui-state.json'),'utf8'))
+  assert.equal(uiState.settings.memberThrottle,false,'member throttle off persisted')
+  await p.getByLabel('成员后台节流').click();await sleep(500)
+  uiState=JSON.parse(fs.readFileSync(path.join(home,'ui-state.json'),'utf8'))
+  assert.equal(uiState.settings.memberThrottle,true,'member throttle on persisted')
+  console.log('PASS member background throttle switch: default on, annotation, left-aligned, persisted')
   // 成员账号:无文件白名单、无手动路径,空状态行存在
   await p.getByRole('button',{name:'成员账号'}).click();await sleep(800)
   const membersText=await p.evaluate(()=>document.querySelector('#settingsPage').textContent)
@@ -293,6 +312,8 @@ async function main(){
   console.log('PASS Esc close')
   // 移除账号:添加成员后在系统设置成员账号里移除,协作中心不再出现且无恢复入口
   await p.locator('#create').click();await sleep(800)
+  // 添加账号先选类型(Muse/ChatGPT/Gemini),选 Muse 后新成员打开,再回协作中心
+  await p.getByRole('button',{name:'Muse',exact:true}).click();await sleep(800)
   await p.locator('#center').click();await sleep(500)
   const before=await p.locator('article').count()
   await p.locator('#settings').click();await sleep(600)

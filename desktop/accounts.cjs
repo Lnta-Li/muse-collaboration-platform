@@ -14,6 +14,7 @@ class Accounts{
     const cols=this.db.prepare('PRAGMA table_info(accounts)').all().map(c=>c.name)
     if(!cols.includes('fileWhitelist'))this.db.exec("ALTER TABLE accounts ADD COLUMN fileWhitelist TEXT NOT NULL DEFAULT '[]'")
     if(!cols.includes('pending'))this.db.exec("ALTER TABLE accounts ADD COLUMN pending INTEGER NOT NULL DEFAULT 0")
+    if(!cols.includes('type'))this.db.exec("ALTER TABLE accounts ADD COLUMN type TEXT NOT NULL DEFAULT 'muse'")
     if(!this.db.prepare('SELECT 1 FROM migration WHERE version=1').get())this.importLegacy(home)
     // 备注名功能已取消:旧 alias 数据清掉,名称只来自 Muse 名字。
     this.db.exec("UPDATE accounts SET alias='' WHERE alias<>''")
@@ -46,16 +47,17 @@ class Accounts{
     }catch(e){this.db.exec('ROLLBACK');throw e}
   }
   list(){
-    return this.db.prepare("SELECT uuid AS id,code,partition,hidden,snapshot,avatar,lastActivity,fileWhitelist,pending FROM accounts ORDER BY code='MAIN' DESC,rowid").all()
+    return this.db.prepare("SELECT uuid AS id,code,partition,hidden,snapshot,avatar,lastActivity,fileWhitelist,pending,type FROM accounts ORDER BY code='MAIN' DESC,rowid").all()
       .map(m=>({...m,main:m.code==='MAIN',snapshot:JSON.parse(m.snapshot),fileWhitelist:JSON.parse(m.fileWhitelist||'[]')}))
   }
-  add(){
+  add(type='muse'){
+    if(!['muse','chatgpt','gemini'].includes(type))throw Error('Invalid type')
     const all=this.list()
     if(all.filter(m=>!m.hidden).length>=10)throw Error('Limit')
     const id=randomUUID(),n=all.length
     const code=Array.from('BCDEFGHIJKLMNOPQRSTUVWXYZ').find(c=>!all.some(m=>m.code===c))||'M-'+(n+1)
-    this.db.prepare('INSERT INTO accounts(uuid,code,partition,alias,pending) VALUES(?,?,?,?,1)')
-      .run(id,code,'persist:workspace-'+id,'')
+    this.db.prepare('INSERT INTO accounts(uuid,code,partition,alias,pending,type) VALUES(?,?,?,?,1,?)')
+      .run(id,code,'persist:workspace-'+id,'',type)
     return this.list().find(m=>m.id===id)
   }
   // Empty = never logged in: no identity in snapshot, no avatar/activity.
@@ -64,7 +66,7 @@ class Accounts{
   isEmpty(m){
     if(m.main)return false
     const q=m.snapshot||{}
-    return !(q.email||q.name||q.state==='已登录'||m.avatar||m.lastActivity)
+    return !(q.email||q.name||q.state==='已登录'||m.avatar||m.lastActivity||q.at)
   }
   removeEmpty(m){
     if(!this.isEmpty(m))return false
@@ -93,7 +95,7 @@ class Accounts{
     m.lastActivity=now
   }
   save(m,q,avatar=m.avatar){
-    if(m.pending&&(q.email||q.name||q.state==='已登录')){
+    if(m.pending&&(q.email||q.name||q.state==='已登录'||q.at)){
       this.db.prepare('UPDATE accounts SET pending=0 WHERE uuid=?').run(m.id);m.pending=0
     }
     const json=JSON.stringify(q),diff=avatar!==m.avatar

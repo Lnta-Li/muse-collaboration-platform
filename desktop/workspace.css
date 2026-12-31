@@ -29,8 +29,8 @@ header button{color:var(--muted);width:34px;height:34px;flex:none}.icon{color:va
 #center{width:34px;height:34px;color:var(--accent);margin-right:4px}
 #center.on,.tab.chosen,nav .tab:first-child.chosen{background:var(--sheet);box-shadow:0 1px 4px #1b305018,inset 0 0 0 1px var(--border)}
 .drag{flex:1;min-width:36px}
-nav{display:flex;align-items:center;gap:4px;height:34px;min-width:0;overflow-x:auto;scrollbar-width:none;scroll-padding-left:180px}
-.tab{display:flex;flex:0 0 172px;height:34px;align-items:center;border-radius:12px;padding:0 4px}
+nav{display:flex;flex:none;width:fit-content;max-width:calc(100% - 120px);align-items:center;gap:4px;height:34px;min-width:0;overflow-x:auto;scrollbar-width:none;scroll-padding-left:180px}
+.tab{display:flex;flex:0 1 auto;width:172px;min-width:112px;height:34px;align-items:center;border-radius:12px;padding:0 4px}
 .tab:first-child{position:sticky;left:0;z-index:1;background:var(--bar)}
 .tab:hover:not(.chosen){background:var(--hover)}
 .tab button:first-child{width:auto;min-width:0;flex:1;justify-content:flex-start;padding:0 6px;height:34px;gap:8px;font-size:13px;background:transparent}
@@ -106,6 +106,7 @@ article{
 .idtext small{margin-top:2px;font-size:13px}
 .identity .new{color:var(--accent)}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));margin:24px -6px 20px}
+#grid .metrics.two{grid-template-columns:repeat(2,minmax(0,1fr));max-width:78%;margin-inline:auto}
 .idtext{min-width:0;flex:1}
 h2{font-size:17px;margin:0;line-height:1.5}
 small,.meta{color:var(--muted);font-size:12px}
@@ -163,7 +164,7 @@ input,select{display:block;background:var(--sheet);width:100%;border:1px solid v
 :is(#fields,#settingsPage) button{padding:4px 10px;color:var(--warn);margin-top:12px}
 #notice:not(:empty){position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#22253a;color:white;padding:12px 20px;border-radius:10px}
 [hidden]{display:none!important}
-@media(max-width:980px){section{width:95%}article{padding:16px}#grid{gap:12px}.tab{flex-basis:148px}nav{scroll-padding-left:154px}}
+@media(max-width:980px){section{width:95%}article{padding:16px}#grid{gap:12px}.tab{width:148px}nav{scroll-padding-left:154px}}
 @media(max-width:730px){section{width:90%;margin:18px auto}.heading{gap:4px}#sync{font-size:12px}.heading button{padding:7px 10px}}
 
 :is(#fields,#settingsPage) button{color:var(--accent);font-weight:550}
@@ -492,3 +493,9 @@ dialog :is(input,select,textarea):not([type=checkbox]){font-weight:400}
 #settingsPage .iconTile.selected .iconTileCheck{opacity:1;transform:scale(1)}
 #settingsPage .iconReplace{align-self:center;min-height:32px;padding:0 12px;font-size:13px}
 #settingsPage .iconReplace[hidden]{display:none}
+
+.providerPick{clear:both;width:100%;display:flex;justify-content:center;gap:28px;padding:26px 0 10px}
+.providerBtn{display:flex;flex-direction:column;align-items:center;gap:10px;background:transparent !important;box-shadow:none;border:0;cursor:pointer;color:var(--text) !important;font-size:13px;font-weight:550;padding:0}
+.providerBtn img{width:76px;height:76px;border-radius:50%;object-fit:cover;display:block;box-shadow:inset 0 0 0 1px var(--border),0 4px 14px #06091f1a;transition:transform .15s ease}
+.providerBtn:hover img{transform:scale(1.06)}
+.providerBtn:disabled{opacity:.55;cursor:default}

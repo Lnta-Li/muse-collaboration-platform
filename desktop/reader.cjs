@@ -1,7 +1,8 @@
 'use strict'
 const {BrowserWindow}=require('electron')
 const {prefs,restrict,isMuse}=require('./sessions.cjs')
-const {parseUsage}=require('./quota.cjs')
+const {parseUsage,parseWham,parseGeminiUsage}=require('./quota.cjs')
+const {providerOf}=require('./providers.cjs')
 const wait=ms=>new Promise(r=>setTimeout(r,ms))
 // This function runs only in the isolated, off-screen settings reader.
 function inspect(){
@@ -216,4 +217,70 @@ async function read(partition,fixture,job){
   }catch{return {...ret,...(job.quota&&!ret.at?{state:'刷新失败'}:{})}}
   finally{clearTimeout(timer);if(!w.isDestroyed())w.destroy()}
 }
-module.exports={read,portrait}
+// ChatGPT/Gemini 额度:离屏窗同分区登录态读取,只回百分比/重置,不回凭据。
+// ChatGPT:页内取 /api/auth/session 的 accessToken 后调 wham/usage
+// (primary=5小时,secondary=周);token 只在页面内使用,不出页面。
+// Gemini:打开 /usage 页解析 Current usage / Weekly limit 文本。
+async function readProvider(partition,type,fixture){
+  const provider=providerOf(type)
+  const w=new BrowserWindow({show:false,width:1280,height:900,skipTaskbar:true,focusable:false,
+    webPreferences:{...prefs(partition),backgroundThrottling:false}})
+  const wc=w.webContents
+  try{wc.setAudioMuted(true)}catch{}
+  restrict(wc,()=>{},true,false,null,provider.origins)
+  const timer=setTimeout(()=>{if(!w.isDestroyed())w.destroy()},60000)
+  try{
+    if(fixture){
+      await wc.loadURL(fixture)
+      await wait(300)
+      const text=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'document.body?document.body.innerText:""'}])
+      const q=type==='gemini'?parseGeminiUsage(text):parseWham(JSON.parse(text||'null'))
+      return q?{...q,at:Date.now(),state:'已登录'}:{state:'未读到额度'}
+    }
+    if(type==='chatgpt'){
+      await wc.loadURL('https://chatgpt.com/')
+      for(let i=0;i<14;i++){
+        await wait(i===0?3500:1500)
+        if(wc.isDestroyed())break
+        const url=wc.getURL()
+        if(/auth\.openai\.com|accounts\.google\.com/.test(url))return {state:'需登录'}
+        if(!/^https:\/\/chatgpt\.com\//.test(url))continue
+        const data=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:`(async()=>{
+          try{
+            const s=await (await fetch('/api/auth/session',{credentials:'include'})).json().catch(()=>null)
+            if(!s||!s.accessToken)return {login:true}
+            const headers={Authorization:'Bearer '+s.accessToken,originator:'codex_cli_rs'}
+            const acct=s.account&&s.account.id||s.user&&s.user.id
+            if(acct)headers['chatgpt-account-id']=acct
+            const r=await fetch('/backend-api/wham/usage',{credentials:'include',headers})
+            if(!r.ok)return {status:r.status}
+            return {usage:await r.json()}
+          }catch(e){return {error:String(e&&e.message||e)}}
+        })()`}]).catch(()=>null)
+        if(data&&data.login)return {state:'需登录'}
+        if(data&&data.usage){
+          const q=parseWham(data.usage)
+          if(q)return {...q,at:Date.now(),state:'已登录'}
+          return {state:'未读到额度'}
+        }
+      }
+      return {state:'未读到额度'}
+    }
+    // gemini
+    await wc.loadURL('https://gemini.google.com/usage')
+    for(let i=0;i<14;i++){
+      await wait(i===0?3500:1500)
+      if(wc.isDestroyed())break
+      const url=wc.getURL()
+      if(/accounts\.google\.com/.test(url))return {state:'需登录'}
+      if(!/^https:\/\/gemini\.google\.com\//.test(url))continue
+      const text=await wc.executeJavaScriptInIsolatedWorld(1001,[{code:'document.body?document.body.innerText:""'}]).catch(()=>'')
+      const q=parseGeminiUsage(text)
+      if(q)return {...q,at:Date.now(),state:'已登录'}
+      if(/sign in|登录/i.test(text)&&i>4)return {state:'需登录'}
+    }
+    return {state:'未读到额度'}
+  }catch{return {state:'刷新失败'}}
+  finally{clearTimeout(timer);if(!w.isDestroyed())w.destroy()}
+}
+module.exports={read,portrait,readProvider}

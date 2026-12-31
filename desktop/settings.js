@@ -101,7 +101,7 @@ function editVideo(id){
 }
 let settingsMemberId=null
 async function membersPanel(embedded){
- paneHead('成员账号','每个成员的登录与网站密码都在这里管理。名称是该账号的 Muse 名字，与头像一起在刷新时同步更新。')
+ paneHead('成员账号','每个成员的登录与网站密码都在这里管理。Muse 名称与头像在刷新时同步；ChatGPT/Gemini 按类型编号，头像为网站图标。')
  const members=list()
  if(!members.some(m=>m.id===settingsMemberId))settingsMemberId=members[0]?.id
  const picker=group('选择成员')
@@ -157,27 +157,24 @@ async function startLogin(id,auth){
  dialog.close();clearForm()
  await show(id,auth)
 }
-function newEntry(){
- return call('add').then(async id=>{await reloadModel();return id})
+function newEntry(type='muse'){
+ return call('add',{type}).then(async id=>{await reloadModel();return id})
 }
-async function addDirect(){
- if(list().length>=10)return notice('最多同时使用 10 个账号')
- const id=await newEntry()
- await show(id)
-}
+async function addDirect(){addAccount()}
 function addAccount(){
  if(list().length>=10)return notice('最多同时使用 10 个账号')
- popup('添加账号','输入账号密码登录，或前往官方页面登录。登录时将像其他网站一样询问是否保存密码。','登录',async()=>{
-   const c=read()
-   if(!c.login||!c.password)return fail('请填写账号和密码')
-   const id=await newEntry()
-   await startLogin(id,c)
- })
- const read=accountInputs()
- action('直接打开官方登录页',async()=>{
-   const id=await newEntry()
+ popup('选择账号类型','',null,null)
+ const row=node(fields,'div','','providerPick')
+ for(const [type,label,icon] of [['muse','Muse','assets/icon-white.png'],['chatgpt','ChatGPT','assets/chatgpt.png'],['gemini','Gemini','assets/gemini.png']]){
+  const b=node(row,'button','','providerBtn');b.type='button';b.title=label;b.setAttribute('aria-label',label)
+  const img=node(b,'img');img.src=icon;img.alt=''
+  node(b,'span',label)
+  b.onclick=()=>run(async()=>{
+   for(const x of row.querySelectorAll('button'))x.disabled=true
+   const id=await newEntry(type)
    dialog.close();await show(id)
- })
+  })
+ }
 }
 function switchRow(key,label,desc,checked,save){
  const row=node(root(),'div','','permRow')
@@ -454,7 +451,7 @@ const SETTINGS_ICONS={
 }
 async function generalPanel(){
  paneHead('通用','协作中心的外观、窗口与启动选项。')
- const state=await call('generalSettings').catch(()=>({theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false}))
+ const state=await call('generalSettings').catch(()=>({theme:'system',closeAction:'quit',autoLaunch:false,silentStart:false,memberThrottle:true}))
  const selectRow=(box,label,desc,options,value,save)=>{
    const row=node(box,'div','','permRow')
    const text=node(row,'div','','permText')
@@ -548,6 +545,15 @@ async function generalPanel(){
  selectRow(winBox,'关闭按钮动作','点击主窗口右上角关闭按钮时：最小化到系统托盘后程序继续运行，点托盘图标可重新打开或退出；直接退出则关闭程序。',
    [['tray','最小化到系统托盘'],['quit','直接退出程序']],state.closeAction,
    closeAction=>call('generalSetting',{key:'closeAction',value:closeAction}))
+ const memberBox=group('成员页面')
+ // 成员后台节流默认开启(旧行为);关闭即全部成员标签后台保活。行与其它
+ // 设置行左对齐、同内边距;切换只保存,退出设置页或 5 秒后由主进程
+  // 统一应用(防抖,切回原值取消),避免反复切换时页面反复拆装。
+ const throttle=switchRow('memberThrottle','成员后台节流',
+   '开启时，后台成员页被节流以节省资源，可能延迟接收信息；关闭时，所有成员标签在后台持续保活并保持连接、实时接收信息，内存与耗电会增加。',
+   state.memberThrottle!==false,
+   value=>call('generalSetting',{key:'memberThrottle',value}))
+ memberBox.append(throttle.parentElement)
  const startBox=group('启动')
  // 静默启动随开机自启动显隐:自启动开着才显示,关掉即隐藏(开关值保留,
  // 重新打开自启动时按原值生效)。两行左对齐、同内边距,不做缩进层级。

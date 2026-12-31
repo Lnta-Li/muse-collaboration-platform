@@ -1447,6 +1447,19 @@ async function globalWhitelistTests(){
  assert.ok(!/replace\(\/\\sElectron/.test(sessions),'no regex UA strip (subframes cannot be stripped)')
  assert.ok(sessions.includes('s.setUserAgent(cleanUserAgent(),langs)'),'session UA same source + acceptLanguages')
  assert.ok(sessions.includes('getPreferredSystemLanguages'),'acceptLanguages from system preferences')
+ // Google ???????:??? UA(???.0.0.0)+ ???????
+ // sec-ch-ua ???,brand ? JS userAgentData ??(??? Google Chrome
+ // brand?????? frame)?????? ua-identity-test.cjs?
+ assert.ok(sessions.includes("chromeMajor()+'.0.0.0 Safari/537.36'"),'reduced UA version')
+ assert.ok(sessions.includes('installIdentityHeaders(s)'),'identity headers installed per session')
+ assert.ok(sessions.includes('onBeforeSendHeaders'),'sec-ch-ua at network layer, no frame injection')
+ assert.ok(sessions.includes("'sec-ch-ua-mobile']='?0'")&&sessions.includes("'sec-ch-ua-platform']"),'low-entropy client hints complete')
+ assert.ok(!sessions.includes("'Google Chrome'"),'no forged Google Chrome brand (header must mirror JS brands)')
+ assert.ok(sessions.includes('GOOGLE_SIGNIN_HOSTS')&&sessions.includes('nativeUserAgent=app.userAgentFallback'),'Google sign-in native Electron identity exception')
+ assert.ok(sessions.includes('did-redirect-navigation')&&sessions.includes('did-navigate'),'identity switch on navigation/redirect commit')
+ const wbFloat=read('workbench.cjs')
+ assert.ok(wbFloat.includes('floatTopView.setBounds({x:0,y:0,width:w,height:44})'),'float top overlay full width')
+ assert.ok(!wbFloat.includes('topX'),'no narrowed-overlay geometry left')
  const fbAt=wb.indexOf('installUserAgentFallback()'),readyAt=wb.indexOf('app.whenReady()')
  assert.ok(fbAt>0&&readyAt>0&&fbAt<readyAt,'fallback installed before app ready')
  assert.ok(observe.includes('if(process.isMainFrame)addEventListener(\'message\''),'takeover listener main-frame only')

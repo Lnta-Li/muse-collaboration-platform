@@ -51,6 +51,21 @@ async function call(op,fields={}){
   return result
 }
 
+// 退出设置页的统一判定:所有路径(返回按钮/Esc/点成员标签/回协作中心)
+// 最终都把 settingsPage 置 hidden,只在这里观测一次并通知主进程,
+// 主进程据此应用待生效的成员后台节流切换(防抖的先到触发)。
+{
+ const settingsPageEl=$('#settingsPage')
+ if(settingsPageEl&&window.MutationObserver){
+  let settingsWasOpen=!settingsPageEl.hidden
+  new MutationObserver(()=>{
+   const open=!settingsPageEl.hidden
+   if(settingsWasOpen&&!open)call('settingsExited').catch(()=>{})
+   settingsWasOpen=open
+  }).observe(settingsPageEl,{attributes:true,attributeFilter:['hidden']})
+ }
+}
+
 const q=id=>model.snapshots[id]||{}
 const member=id=>model.members.find(m=>m.id===id)
 const list=()=>model.members.filter(m=>!m.hidden)
@@ -107,7 +122,7 @@ function avatar(container,id){
    container.textContent=/^成员[A-Z]$/.test(name(id))?name(id).slice(-1):Array.from(name(id))[0]||'·'
    container.style.setProperty('--tone',String((list().findIndex(m=>m.id===id)*73+221)%360))
  }
- container.title=s.avatarFailures?'头像同步失败，稍后重试':s.avatar?'Muse 头像':'等待同步头像'
+ container.title=s.type==='chatgpt'?'ChatGPT':s.type==='gemini'?'Gemini':s.avatarFailures?'头像同步失败，稍后重试':s.avatar?'Muse 头像':'等待同步头像'
 }
 async function closeTab(id){
  const r=await call('close',{id});opened.delete(id)
@@ -240,8 +255,12 @@ function buildCard(id){
  const line=node(text,'div','','nameLine'),title=node(line,'h2')
  if(member(id).main)node(line,'span','主账号','primaryLabel')
  const subtitle=node(text,'small'),badge=node(head,'span','','badge')
- const metrics=node(art,'div','','metrics')
- const week=metric(metrics,'本周','week',id),extra=metric(metrics,'额外','bonus',id),film=metric(metrics,'视频','video',id)
+ const metrics=node(art,'div','','metrics'+(q(id).type&&q(id).type!=='muse'?' two':''))
+ const isProvider=q(id).type&&q(id).type!=='muse'
+ const five=isProvider?metric(metrics,'5小时','fiveHour',id):null
+ const week=metric(metrics,'本周','week',id)
+ const extra=isProvider?null:metric(metrics,'额外','bonus',id)
+ const film=isProvider?null:metric(metrics,'视频','video',id)
  const meta=node(art,'div','','meta')
  const refresh=btn(meta,'刷新额度',()=>call('refresh',{id}),'refresh')
  const time=node(meta,'span')
@@ -250,7 +269,7 @@ function buildCard(id){
    const s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
    avatar(pic,id);title.textContent=title.title=name(id)
-   subtitle.textContent=subtitle.title=(s.email||(s.name?'已登录账号':'登录后同步Muse名字'))+(s.avatarFailures?' · 头像待重试':'')
+   subtitle.textContent=subtitle.title=s.type==='chatgpt'?'ChatGPT 账号':s.type==='gemini'?'Gemini 账号':(s.email||(s.name?'已登录账号':'登录后同步Muse名字'))+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=unread.get(id)?'新消息':label
    badge.className='badge '+(unread.get(id)?'new':color)
    const stale=s.state!=='已登录'||!s.at||now-s.at>(s.interval||600000)+120000
@@ -259,15 +278,22 @@ function buildCard(id){
      const percent=Number.isFinite(used)?Math.round((100-used)*100)/100:null
      draw(percent,percent==null?'':old?'上次':'',percent==null?'':detail,[tooltip,s[key+'At']?'读取于 '+stamp(s[key+'At']):''].filter(Boolean).join(' · '),old&&percent!=null)
    }
-   observed('week',week,resetLabel(s.reset,s.weekAt||s.at),'免费周额度')
-   const bonusReset=resetLabel(s.bonusReset,s.bonusAt||s.at)
-   observed('bonus',extra,bonusReset==='重置时间未知'&&s.balance?s.balance:bonusReset,['额外使用额度',s.balance,bonusReset].filter(Boolean).join(' · '))
+   if(five){
+     const fiveDetail=s.fiveResetAt?countdown(s.fiveResetAt):s.fiveReset?('重置 '+s.fiveReset):'重置时间未知'
+     observed('fiveHour',five,fiveDetail,'5小时额度')
+     const weekDetail=s.weekResetAt?countdown(s.weekResetAt):resetLabel(s.reset,s.weekAt||s.at)
+     observed('week',week,weekDetail,'周额度')
+   }else{
+     observed('week',week,resetLabel(s.reset,s.weekAt||s.at),'免费周额度')
+     const bonusReset=resetLabel(s.bonusReset,s.bonusAt||s.at)
+     observed('bonus',extra,bonusReset==='重置时间未知'&&s.balance?s.balance:bonusReset,['额外使用额度',s.balance,bonusReset].filter(Boolean).join(' · '))
+   }
    const due=v.due||v.cycle&&v.cycle+604800000
    const expired=due&&now>=due
    const pct=expired?null:v.percent
    const origin=pct===0?(v.source==='auto'?'提示耗尽':'手动耗尽'):pct===100?'已确认':pct!=null?'估算':''
    const info=expired?'到期待核实':v.seconds&&!v.start&&!v.capacity?'观测 '+Math.round(v.seconds)+' 秒 · 待校准':due?countdown(due,true):v.confirmed?'可用，余量未知':'待校准'
-   film(pct,origin,info,[due?'按视频周期估算':'',v.seconds?'累计观测 '+Math.round(v.seconds)+' 秒':'','点击视频环校正记录'].filter(Boolean).join(' · '),!!expired)
+   if(film)film(pct,origin,info,[due?'按视频周期估算':'',v.seconds?'累计观测 '+Math.round(v.seconds)+' 秒':'','点击视频环校正记录'].filter(Boolean).join(' · '),!!expired)
    time.textContent=loading.has(id)?'正在刷新':s.at?(stale?'上次 ':'更新 ')+new Date(s.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'未同步'
    time.title=s.at?stamp(s.at):'尚无读数'
    refresh.disabled=loading.has(id)

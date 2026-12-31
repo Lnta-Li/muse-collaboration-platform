@@ -11,6 +11,7 @@ const {ICO_SIZES,buildIco,centerCropRect,roundedAlpha,isAppShortcut,shortcutDirs
 const {spawn}=require('node:child_process')
 const {startAutomation}=require('./automation.cjs')
 const winPolicy=require('./window-policy.cjs')
+const {MemberViewManager}=require('./member-views.cjs')
 const {signIn}=require('./signin.cjs')
 const fs=require('node:fs'),path=require('node:path')
 const {pathToFileURL}=require('node:url')
@@ -48,15 +49,20 @@ app.setPath('userData',home)
 app.setPath('sessionData',home)
 app.setAppLogsPath(path.join(home,'logs'))
 if(process.platform==='win32')app.setAppUserModelId(winPolicy.APP_USER_MODEL_ID) // 所有顶层窗口同一 ID,任务栏正确分组折叠
+// 关闭 Chromium 原生窗口遮挡检测:保活成员页叠在当前页之下、窗口被其它
+// 应用遮挡时仍按可见运行,不被判定 occluded 而暂停渲染/连接。进程级开关,
+// 必须在 app ready 前设置;节流开启时后台页已 detach,不受影响。
+app.commandLine.appendSwitch('disable-features','CalculateNativeWinOcclusion')
 app.enableSandbox()
 if(!app.requestSingleInstanceLock()){app.quit();return}
 const url=pathToFileURL(path.join(__dirname,'workspace.html')).href
 const {Accounts}=require('./accounts.cjs')
-const {read,portrait}=require('./reader.cjs')
+const {read,portrait,readProvider}=require('./reader.cjs')
+const {providerOf,validType,providerName}=require('./providers.cjs')
 const {video,result,remaining,exhausted}=require('./quota.cjs')
 const {queue,due,interval,MIN,HOUR}=require('./schedule.cjs')
-const members=new Map(),views=new Map(),sources=new Map()
-let db,win,active,activeId=null,closing=false,vault,signing=false,relay=null,tray=null,quitting=false
+const members=new Map(),sources=new Map()
+let db,win,closing=false,vault,signing=false,relay=null,tray=null,quitting=false
 // 主窗口尚未建好时收到的打开请求(托盘点击/二次启动)先记下,建好后补呈现;
 // 静默启动时最大化也延后到首次呈现,避免隐藏窗口被 maximize 带出来。
 let pendingPresent=false,pendingMaximize=false
@@ -70,6 +76,19 @@ try{
   urls:saved.urls&&typeof saved.urls==='object'?saved.urls:{}}
 }catch{}
 ui.settings=normalizeGeneral(ui.settings)
+// 成员视图统一管理器:创建/挂载/层级/可见/尺寸/节流的唯一决定者(见
+// member-views.cjs)。这里只注入事实来源与页面工厂,不再有散落的
+// active/views/keepAlive 状态;浏览器标签的节流随已应用策略同步。
+const memberViews=new MemberViewManager({
+ host:()=>win,
+ members:()=>[ ...members.values()],
+ isLoggedIn:m=>memberLoggedIn(m),
+ desiredThrottle:()=>ui.settings.memberThrottle!==false,
+ bounds:()=>memberBounds(),
+ createView:(m,opts)=>createMemberView(m,opts),
+ onAppliedThrottle:on=>{for(const entry of browserWindows.values())for(const t of entry.tabs)
+   if(!t.view.webContents.isDestroyed())try{t.view.webContents.setBackgroundThrottling(on)}catch{}}
+})
 // 静默启动只认开机自启动登录项带的参数(--silent)+开关开着;手动打开无参数,
 // 即使开关开着也正常显示窗口。判定在建窗前定型,全程只算一次。
 const silentLaunch=shouldStartHidden(process.argv,ui.settings)
@@ -105,6 +124,7 @@ function generalState(){
  return {theme:ui.settings.theme,closeAction:ui.settings.closeAction,
   autoLaunch:autoLaunchEnabled(),silentStart:ui.settings.silentStart,
   floatCorner:ui.settings.floatCorner,appIcon:ui.settings.appIcon,
+  memberThrottle:ui.settings.memberThrottle!==false,
   customIconPreview:customIconPreview()}
 }
 
@@ -207,7 +227,6 @@ function applyTheme(){
  setMenuTheme(ui.settings.theme)
  // 实测 nativeTheme.themeSource 不驱动渲染进程 prefers-color-scheme,
  // 故显式下发 data-theme 到协作中心/浏览器外壳/面板/菜单(见各 CSS)。
- if(win&&!win.isDestroyed()){try{win.setTitleBarOverlay(colors())}catch{}}
  notify('',{theme:ui.settings.theme})
  for(const b of browserWindows.values())if(!b.win.isDestroyed()){sendTo(b,{theme:ui.settings.theme});fitBrowser(b)}
  pushPanel()
@@ -598,10 +617,31 @@ function museUrl(u){
    return x.href
  }catch{return null}
 }
+function providerUrl(m,u){
+  if(!m||(m.type||'muse')==='muse')return museUrl(u)
+  try{
+    const x=new URL(u),provider=providerOf(m.type)
+    if(!provider.origins.includes(x.origin)||x.username||x.password)return null
+    if(/auth\.openai\.com|accounts\.google\.com/.test(x.origin))return null
+    for(const key of [...x.searchParams.keys()])if(/token|password|secret|signature|^code$|session|^state$/i.test(key))x.searchParams.delete(key)
+    if(/token|password|secret|signature|code=/i.test(x.hash))x.hash=''
+    return x.href
+  }catch{return null}
+}
+const faviconCacheData={}
+function providerAvatar(m){
+  const icon=providerOf(m.type).icon
+  if(!icon)return null
+  if(!(icon in faviconCacheData)){
+    try{faviconCacheData[icon]='data:image/png;base64,'+fs.readFileSync(path.join(__dirname,'assets',icon)).toString('base64')}
+    catch{faviconCacheData[icon]=null}
+  }
+  return faviconCacheData[icon]
+}
 function captureUi(){
- for(const [id,v] of views){
+ for(const [id,v] of memberViews.views){
    if(v.webContents.isDestroyed())continue
-   const u=museUrl(v.webContents.getURL())
+   const u=providerUrl(members.get(id),v.webContents.getURL())
    if(u)ui.urls[id]=u
  }
  if(win&&!win.isDestroyed())ui.window={...win.getBounds(),maximized:win.isMaximized()||pendingMaximize}
@@ -636,7 +676,7 @@ function activateMember(id){
 }
 const alerts=new AccountAlerts({
  enabled:id=>!closing&&getPermissions().notifications&&!members.get(id)?.hidden&&
-    (activeId!==id||!win.isFocused()||win.isMinimized()),
+    (memberViews.activeId!==id||!win.isFocused()||win.isMinimized()),
  focus:activateMember,
  show:(id,kind,click)=>{
    if(!Notification.isSupported())return
@@ -649,7 +689,7 @@ const alerts=new AccountAlerts({
 })
 function incoming(m,kind,count=true){
  if(m.hidden||closing)return
- if(m.id!==activeId||!win.isFocused()||win.isMinimized())notify(m.id,{unread:count})
+ if(m.id!==memberViews.activeId||!win.isFocused()||win.isMinimized())notify(m.id,{unread:count})
  alerts.receive(m.id,kind)
 }
 const titleCounts=new Map()
@@ -661,19 +701,34 @@ function notify(id,state){
 function snapshot(m){
  const {video:v,...info}=m.snapshot
  const {seen,...publicVideo}=v||{}
- return {...info,displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:m.snapshot.avatarKind==='muse-blob-v2'?m.avatar:null}
+ return {...info,type:m.type||'muse',displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:(m.type&&m.type!=='muse')?providerAvatar(m):(m.snapshot.avatarKind==='muse-blob-v2'?m.avatar:null)}
 }
 function update(m,q,avatar){
  if(closing||m.hidden)return
  if(db.save(m,q,avatar))notify(m.id,{snapshot:snapshot(m)})
+ // 登录态等变化只通知管理器,由它按当前策略判定是否补建保活页。
+ memberViews.memberStateChanged()
 }
 const runner=queue(async(id,job)=>{
  const m=members.get(id)
  if(!m||m.hidden||closing)return
+ if(m.type&&m.type!=='muse'){
+   const data=await readProvider(m.partition,m.type,test?pathToFileURL(path.join(__dirname,'provider-test-'+m.type+'.html')).href:null).catch(()=>({state:'刷新失败'}))
+   if(closing||m.hidden)return
+   const now=Date.now(),old=m.snapshot,q={...old,...data}
+   if(data.at){
+     q.checked=now;q.failures=0
+     for(const k of ['fiveHour','week'])if(data[k]!=null)q[k+'At']=data.at
+     if(data.fiveHour==null&&old.fiveHour!=null){q.fiveHour=old.fiveHour;q.fiveReset=old.fiveReset;q.fiveResetAt=old.fiveResetAt;q.fiveHourAt=old.fiveHourAt||old.at}
+     if(data.week==null&&old.week!=null){q.week=old.week;q.reset=old.reset;q.weekResetAt=old.weekResetAt;q.weekAt=old.weekAt||old.at}
+   }else if(job.quota){q.checked=now;q.failures=(old.failures||0)+1}
+   update(m,q,m.avatar)
+   return
+ }
  const before=m.snapshot
  const needName=!!job.manual||!museNameOf(before)||before.state==='需登录'||Date.now()-before.nameAt>=6*HOUR||(!before.email&&Date.now()-(before.emailAt||0)>=6*HOUR)
  let data={}
- const wc=views.get(id)?.webContents
+ const wc=memberViews.get(id)?.webContents
  if(!job.quota&&wc&&isMuse(wc)){
    data=await portrait(wc,false,true).catch(()=>({}))
  }
@@ -716,9 +771,9 @@ const runner=queue(async(id,job)=>{
 function request(m,reason){
  if(!m||m.hidden||closing)return
  const job=due(m,Date.now(),reason)
- if(m.snapshot.portraitVersion!==2&&!runner.ids().includes(m.id))job.identity=true
+ if((!m.type||m.type==='muse')&&m.snapshot.portraitVersion!==2&&!runner.ids().includes(m.id))job.identity=true
  // Muse 名字缺失/旧账号名残留:启动即强制重读,不等手动刷新或小时周期。
- if(!museNameOf(m.snapshot)&&m.snapshot.state!=='需登录'&&!runner.ids().includes(m.id)){job.identity=true;job.manual=true}
+ if((!m.type||m.type==='muse')&&!museNameOf(m.snapshot)&&m.snapshot.state!=='需登录'&&!runner.ids().includes(m.id)){job.identity=true;job.manual=true}
  runner.push(m.id,{...job,login:reason==='login'})
 }
 function schedule(){
@@ -730,7 +785,7 @@ function attach(m,wc){
  sources.set(wc.id,{m,login:()=>{
    if(ready)return
    ready=true
-   if(!test&&(!m.snapshot.at||m.snapshot.state==='需登录'||!m.avatar)&&!runner.ids().includes(m.id))request(m,'login')
+   if(!test&&(!m.snapshot.at||m.snapshot.state==='需登录'||((!m.type||m.type==='muse')&&!m.avatar))&&!runner.ids().includes(m.id))request(m,'login')
  }})
  wc.on('did-start-navigation',e=>{if(e.isMainFrame&&!e.isSameDocument)ready=false})
  wc.once('destroyed',()=>sources.delete(wc.id))
@@ -769,7 +824,7 @@ function zoom(wc,delta,entry){
 const zoomKeys={Equal:.1,NumpadAdd:.1,Minus:-.1,NumpadSubtract:-.1,Digit0:0,Numpad0:0}
 function shortcut(e,k){
  if(k.type!=='keyDown')return
- const code=k.code
+ const code=k.code,active=memberViews.activeView,activeId=memberViews.activeId
  if(k.control&&active&&code==='KeyF'){e.preventDefault();win.webContents.focus();notify(activeId,{find:true})}
  else if(k.control&&active&&Object.hasOwn(zoomKeys,code)){e.preventDefault();notify('',{zoom:zoom(active.webContents,zoomKeys[code])})}
  else if(k.control&&code==='KeyJ'){e.preventDefault();notify('',{focus:'downloads'})}
@@ -909,67 +964,70 @@ function contextMenu(wc,p,member=null){
  }
 }
 function attachContextMenu(wc,member=null){wc.on('context-menu',(_e,p)=>contextMenu(wc,p,member))}
-function fit(){
-  if(!active||!win||win.isDestroyed())return
-  const [width,height]=win.getContentSize()
-  active.setBounds({x:0,y:42,width,height:Math.max(0,height-42)})
+// ===== 成员页:事实与工厂,放置决策全在 member-views.cjs =====
+// 成员后台节流(通用设置,默认开启):开启时后台成员页 detach 并允许
+// Chromium 节流,省资源、消息可能延迟;关闭时全部已登录成员页错峰
+// 预建、保持挂载且 visible 叠在顶层之下保活,连接不断、实时接收,
+// 内存与耗电增加。开关切换经管理器防抖(退出设置页或 5 秒后应用,
+// 切回原值取消),浏览器标签节流随已应用策略同步。
+function memberLoggedIn(m){
+ const q=(m&&m.snapshot)||{}
+ return !!m&&!m.hidden&&q.state!=='需登录'&&(q.state==='已登录'||!!q.email||ui.opened.includes(m.id))
 }
-function hide(){
-  if(active&&!active.webContents.isDestroyed())active.webContents.stopFindInPage('clearSelection')
-  if(active&&!win.isDestroyed())win.contentView.removeChildView(active)
-  active=null;activeId=null
+function memberBounds(){
+ if(!win||win.isDestroyed())return {x:0,y:42,width:0,height:0}
+ const [width,height]=win.getContentSize()
+ return {x:0,y:42,width,height:Math.max(0,height-42)}
 }
-
+// 关闭成员标签:界面状态(ui.opened/未读计数)在这里,视图销毁与
+// 保活抑制在管理器。
 function closeView(id){
- const v=views.get(id)
  if(!closing){ui.opened=ui.opened.filter(x=>x!==id);saveUi(true)}
- if(!v)return
- if(v===active)hide()
- views.delete(id);titleCounts.delete(id)
- try{if(!v.webContents.isDestroyed())v.webContents.close()}catch{}
+ titleCounts.delete(id)
+ memberViews.close(id,{userClosed:!closing})
 }
+// 页面工厂:只构造并接线,注册/挂载/层级/节流由管理器统一决定。
+function createMemberView(m,{login=false,throttling=true}={}){
+ const id=m.id
+ const v=new WebContentsView({webPreferences:{...prefs(m.partition),backgroundThrottling:throttling,preload:path.join(__dirname,'observe.cjs')}})
+ const wc=v.webContents
+ attach(m,wc)
+ restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}),false,true,u=>openBrowser(m,u),providerOf(m.type).origins)
+ wc.on('before-input-event',shortcut)
+ wc.on('found-in-page',(_e,result)=>{if(id===memberViews.activeId)notify(id,{found:{current:result.activeMatchOrdinal,count:result.matches}})})
+ attachContextMenu(wc,m)
+ wc.on('page-title-updated',(_e,title)=>{
+   const hit=String(title).match(/\((\d+)\)/)
+   if(hit&&Number(hit[1])>0){
+     const count=Math.min(99,Number(hit[1]))
+     if(count>(titleCounts.get(id)||0))incoming(m,'message',count)
+     else if(id!==memberViews.activeId)notify(id,{unread:count})
+     titleCounts.set(id,count)
+   }
+   else if(titleCounts.delete(id))notify(id,{unread:0})
+ })
+ wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
+ wc.on('render-process-gone',()=>notify(id,{error:'页面已停止 · 请刷新'}))
+ const remember=(_e,u)=>{const x=providerUrl(m,u);if(x&&ui.urls[id]!==x){ui.urls[id]=x;saveUi()}}
+ wc.on('did-navigate',remember)
+ wc.on('did-navigate-in-page',remember)
+ wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):(providerUrl(m,ui.urls[id])||providerOf(m.type).home)).catch(()=>{})
+ return v
+}
+// 选中成员:意图交给管理器(建页/置顶/聚焦),这里只同步界面状态。
 function select(m,login=false){
  const id=m.id
- hide()
- if(!views.has(id)){
-   const v=new WebContentsView({webPreferences:{...prefs(m.partition),preload:path.join(__dirname,'observe.cjs')}})
-   views.set(id,v)
-   const wc=v.webContents
-   attach(m,wc)
-   restrict(wc,()=>notify(id,{error:'已拦截外部跳转'}),false,true,u=>openBrowser(m,u))
-   wc.on('before-input-event',shortcut)
-   wc.on('found-in-page',(_e,result)=>{if(id===activeId)notify(id,{found:{current:result.activeMatchOrdinal,count:result.matches}})})
-   attachContextMenu(wc,m)
-   wc.on('page-title-updated',(_e,title)=>{
-     const hit=String(title).match(/\((\d+)\)/)
-     if(hit&&Number(hit[1])>0){
-       const count=Math.min(99,Number(hit[1]))
-       if(count>(titleCounts.get(id)||0))incoming(m,'message',count)
-       else if(id!==activeId)notify(id,{unread:count})
-       titleCounts.set(id,count)
-     }
-     else if(titleCounts.delete(id))notify(id,{unread:0})
-   })
-   wc.on('did-fail-load',(_e,c,_msg,_url,top)=>{if(top&&c!==-3)notify(id,{error:'加载失败 · 请刷新'})})
-   wc.on('render-process-gone',()=>notify(id,{error:'页面已停止 · 请刷新'}))
-   const remember=(_e,u)=>{const x=museUrl(u);if(x&&ui.urls[id]!==x){ui.urls[id]=x;saveUi()}}
-   wc.on('did-navigate',remember)
-   wc.on('did-navigate-in-page',remember)
-   wc.loadURL(test?(login?loginFixture:'data:text/html,<p>Offline workspace '+m.code+'</p>'):(museUrl(ui.urls[id])||'https://muse.ai/')).catch(()=>{})
- }
- active=views.get(id);activeId=id;alerts.dismiss(id)
+ memberViews.select(m,{login})
+ alerts.dismiss(id)
  ui.activeId=id;ui.mode=false
  if(!ui.opened.includes(id))ui.opened.push(id)
  saveUi(true)
  notify(id,{unread:0})
- if(win&&!win.isDestroyed())win.contentView.addChildView(active)
- fit()
- if(!active.webContents.isDestroyed())active.webContents.focus()
 }
 function model(){
  const list=[...members.values()]
  const opened=ui.opened.filter(id=>{const m=members.get(id);return m&&!m.hidden})
- return {members:list.map(m=>({id:m.id,code:m.code,main:m.main,hidden:m.hidden,displayName:displayName(m)})),
+ return {members:list.map(m=>({id:m.id,code:m.code,main:m.main,hidden:m.hidden,type:m.type||'muse',displayName:displayName(m)})),
  snapshots:Object.fromEntries(list.filter(m=>!m.hidden).map(m=>[m.id,snapshot(m)])),loading:runner.ids(),
  ui:{opened,cardSize:ui.cardSize,theme:ui.settings.theme,activeId:opened.includes(ui.activeId)?ui.activeId:null,mode:!!ui.mode}}
 }
@@ -988,6 +1046,7 @@ async function handle(d){
    if(d.key==='theme')applyTheme()
    if(d.key==='autoLaunch')applyAutoLaunch(ui.settings.autoLaunch)
    if(d.key==='silentStart')applySilentStart()
+   if(d.key==='memberThrottle')memberViews.desiredChanged() // 只登记待应用,退出设置/5秒后生效
    if(d.key==='appIcon'){
      if(ui.settings.appIcon==='custom'&&!fs.existsSync(customIconFile))
        return {...generalState(),ok:false,message:'尚未上传自定义图标'}
@@ -1070,7 +1129,7 @@ async function handle(d){
    await shell.openExternal(pages[d.page]);return true
  }
  if(d.op==='add'){
-   const m=db.add()
+   const m=db.add(validType(d.type))
    members.set(m.id,m)
    return m.id
  }
@@ -1085,15 +1144,17 @@ async function handle(d){
    return true
  }
  if(d.op==='findPage'){
-   const wc=active?.webContents
-   if(!wc||wc.isDestroyed()||d.id!==activeId)return false
+   const wc=memberViews.activeView?.webContents
+   if(!wc||wc.isDestroyed()||d.id!==memberViews.activeId)return false
    if(!d.text)wc.stopFindInPage('clearSelection')
    else wc.findInPage(String(d.text).slice(0,256),{forward:d.forward!==false,findNext:!!d.next})
    if(d.close)wc.focus()
    return true
  }
- if(d.op==='center'){hide();ui.mode=true;saveUi(true);return true}
- if(d.op==='reload'){if(active&&!active.webContents.isDestroyed())active.webContents.reload();return true}
+ if(d.op==='center'){memberViews.showShell();ui.mode=true;saveUi(true);return true}
+ // 退出设置页(任意路径,渲染层统一观测 settingsPage 隐藏):应用待生效的节流切换
+ if(d.op==='settingsExited'){memberViews.applyPending();return true}
+ if(d.op==='reload'){const v=memberViews.activeView;if(v&&!v.webContents.isDestroyed())v.webContents.reload();return true}
  if(d.op==='refresh'){
    for(const m of members.values())if(!d.id||d.id===m.id)request(m,'manual')
    return true
@@ -1119,10 +1180,10 @@ async function handle(d){
      delete d.password
      delete d.login
      select(m,true)
-     const view=active
+     const view=memberViews.activeView
      if(test&&view.webContents.getURL()!==loginFixture)await view.webContents.loadURL(loginFixture)
      signing=true
-     signIn(view.webContents,c,()=>active===view&&!closing,loginFixture)
+     signIn(view.webContents,c,()=>memberViews.activeView===view&&!closing,loginFixture)
        .then(status=>notify(m.id,{login:status})).finally(()=>{signing=false})
      return true
    }
@@ -1185,6 +1246,7 @@ function validMuseName(name){
 }
 function museNameOf(s){return s&&s.nameSource==='muse'&&validMuseName(s.name)?s.name:''}
 function displayName(m){
+ if(m&&m.type&&m.type!=='muse')return providerName(m.type,[...members.values()],m.id)
  const s=m?.snapshot||{}
  const muse=museNameOf(s)
  if(muse)return muse
@@ -1251,7 +1313,7 @@ function sendActive(entry){
  const url=tab.hasPage&&wc.getURL()!=='about:blank'?wc.getURL():''
  const payload={url,hasPage:tab.hasPage,error:!!tab.error,loading:!!tab.loading,
    zoom:Math.round(wc.getZoomFactor()*100),member:displayName(tab.member),
-   avatar:tab.member.snapshot?.avatarKind==='muse-blob-v2'?(tab.member.avatar||null):null,
+   avatar:(tab.member.type&&tab.member.type!=='muse')?providerAvatar(tab.member):(tab.member.snapshot?.avatarKind==='muse-blob-v2'?(tab.member.avatar||null):null),
    favorite:url?browserStore.isFavorite(tab.member.id,url):false,
    favorites:browserStore.favorites(tab.member.id),
    canBack:nav?nav.canGoBack():false,canForward:nav?nav.canGoForward():false}
@@ -1470,7 +1532,7 @@ function browserKeys(getTab){
  }
 }
 function createTab(entry,m,url,opts={}){
- const view=new WebContentsView({webPreferences:{...prefs(m.partition),preload:path.join(__dirname,'observe.cjs')}})
+ const view=new WebContentsView({webPreferences:{...prefs(m.partition),backgroundThrottling:memberViews.appliedThrottle,preload:path.join(__dirname,'observe.cjs')}})
  const tab={id:randomUUID(),entry,member:m,view,hasPage:!!url,error:false,target:url||'',title:'新建网页',favicon:'',loading:false,
   muteState:winPolicy.initialMuteState({origin:opts.origin||'user',mode:entry.mode})}
  entry.tabs.push(tab)
@@ -1612,7 +1674,7 @@ function restoreFrontZoom(entry){
 // AI 悬浮层分离三件,互不占布局:
 //  lockView   透明锁定层,只盖网页区域,挡用户鼠标(AI 合成事件直达页面不受影响)
 //  capsuleView 独立透明胶囊,悬浮叠网页底部居中,不裁切、不挤压网页
-//  floatTopView 悬浮窗顶部条(拖动+悬停最大化),只占顶部 44px
+//  floatTopView 悬浮窗顶部条(拖动+悬停最大化),占顶部 44px
 // 边框环:前台在外壳层 #aiFxBorder,悬浮在悬浮窗底图层(网页内缩 4px 露出),始终单圈。
 const aiViewBase='<!doctype html><meta charset=utf-8><style>'+
  'html,body{margin:0;height:100%;background:transparent;overflow:hidden;font:14px/1.4 "Segoe UI","Microsoft YaHei UI",sans-serif;user-select:none}'
@@ -1635,13 +1697,13 @@ const capsuleHtml=aiViewBase+
  'document.getElementById("dot").style.animationPlayState=s.paused?"paused":"running"};</'+'script>'
 const floatTopHtml=aiViewBase+
  '#drag{position:fixed;left:0;right:0;top:0;height:44px;-webkit-app-region:drag;opacity:0}'+
- '#maxBtn{position:fixed;top:8px;left:50%;transform:translateX(-50%) translateY(-4px);height:34px;'+
+ '#maxBtn{position:fixed;top:8px;left:8px;transform:translateY(-4px);height:34px;'+
  'padding:0 16px;border:1.5px solid #0568dd;border-radius:99px;-webkit-app-region:no-drag;'+
  'background:#fff;color:#0568dd;font-size:13.5px;font-weight:600;cursor:pointer;'+
  'display:flex;align-items:center;gap:7px;box-shadow:0 6px 20px rgba(5,104,221,.22);'+
  'opacity:0;pointer-events:none;transition:opacity .16s ease-out,transform .16s ease-out}'+
  'body:hover #maxBtn,body:hover .sideBtn{opacity:1;pointer-events:auto}'+
- 'body:hover #maxBtn{transform:translateX(-50%) translateY(0)}'+
+ 'body:hover #maxBtn{transform:translateY(0)}'+
  '.sideBtn{position:fixed;top:8px;height:34px;padding:0 13px;border:1.5px solid #0568dd;border-radius:99px;'+
  '-webkit-app-region:no-drag;background:#fff;color:#0568dd;font-size:13px;font-weight:600;cursor:pointer;'+
  'box-shadow:0 6px 20px rgba(5,104,221,.22);opacity:0;pointer-events:none;transition:opacity .16s ease-out}'+
@@ -1703,7 +1765,7 @@ function fitAiViews(entry,webBounds,w,h){
  if(entry.session)entry.capsuleView.setBounds({x:Math.round((w-capW)/2),y:Math.max(0,h-capH-4),width:capW,height:capH})
  const floating=entry.mode==='float'
  entry.floatTopView.setVisible(floating)
- if(floating)entry.floatTopView.setBounds({x:0,y:0,width:w,height:44})
+ if(floating){entry.floatTopView.setBounds({x:0,y:0,width:w,height:44})}
  pushAiViews(entry)
 }
 function pushAiViews(entry){
@@ -2474,12 +2536,11 @@ app.whenReady().then(async()=>{
  if(ui.window?.maximized){if(silentLaunch)pendingMaximize=true;else win.maximize()}
  nativeTheme.on('updated',()=>{
    if(closing)return
-   if(win&&!win.isDestroyed())win.setTitleBarOverlay(colors())
    for(const b of browserWindows.values())if(!b.win.isDestroyed())fitBrowser(b)
  })
  win.removeMenu()
  warmupMenu(win)
- win.on('resize',()=>{fit();captureUi();saveUi()})
+ win.on('resize',()=>{memberViews.resize();captureUi();saveUi()})
  win.on('move',()=>{captureUi();saveUi()})
  win.on('maximize',()=>{captureUi();saveUi()})
  win.on('unmaximize',()=>{captureUi();saveUi()})
@@ -2498,7 +2559,7 @@ app.whenReady().then(async()=>{
  })
  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
  win.webContents.on('will-navigate',e=>e.preventDefault())
- win.on('closed',()=>{for(const id of [...views.keys()])closeView(id);try{db.close()}catch{};app.quit()})
+ win.on('closed',()=>{memberViews.shutdown();try{db.close()}catch{};app.quit()})
  ipcMain.handle('desk',async(e,d)=>{
    if(closing||!win||win.isDestroyed()||win.webContents.isDestroyed()||e.sender!==win.webContents||e.senderFrame!==win.webContents.mainFrame||e.senderFrame.url!==url)throw Error()
    try{return await handle(d)}catch{return {error:true}}
@@ -2506,6 +2567,8 @@ app.whenReady().then(async()=>{
  await win.loadURL(url)
  if(pendingPresent)presentMain()
  notify('',{appVersion:app.getVersion()})
+ // 启动即按当前策略放置成员页:保活时全部已登录成员错峰预建,不等点开。
+ memberViews.start()
  pushUpdateState()
  // 启动空闲时自动检查一次更新(不阻塞启动;测试模式不联网)
  if(!test)setTimeout(()=>{checkForUpdate().catch(()=>{})},8000)

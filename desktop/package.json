@@ -1,6 +1,6 @@
 {
-    "dependencies":  {
-                         "electron":  "45.8.2"
-                     },
-    "version":  "1.7.38"
+  "dependencies": {
+    "electron": "45.8.2"
+  },
+  "version": "1.7.46"
 }
