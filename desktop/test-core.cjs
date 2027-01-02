@@ -59,6 +59,14 @@ assert.equal(parseAccountLabel('设置'),null)
  assert.ok(ses.includes("'-webkit-app-region:initial!important'")||ses.includes('-webkit-app-region:initial!important'),'drag neutralized to initial')
  const bj=require('node:fs').readFileSync(require('node:path').join(__dirname,'browser.js'),'utf8')
  assert.ok(!bj.includes('who.textContent=t.member'),'tab identity is avatar, not text capsule')
+ // V1.7.48:卡片网站 Logo 角标单一数据源;Gemini 只认用户照片、
+ // 旧圆环 provider-v1 作废、默认头像不存。
+ const wsj=require('node:fs').readFileSync(require('node:path').join(__dirname,'workspace.js'),'utf8')
+ assert.ok(wsj.includes("const SITE_BADGE={muse:'assets/icon-white.png',chatgpt:'assets/chatgpt.png',gemini:'assets/gemini.png'}"),'site badge single source')
+ const rd=require('node:fs').readFileSync(require('node:path').join(__dirname,'reader.cjs'),'utf8')
+ assert.ok(rd.includes('isPhoto')&&rd.includes('default-user')&&rd.includes('avatarNone'),'gemini photo-only selection')
+ assert.ok(!rd.includes("const img=b.querySelector&&b.querySelector('img')"),'gemini no first-img ring')
+ assert.ok(wb.includes("kind==='provider-v2'")&&wb.includes('provider-v2-none'),'gemini avatar kind v2 invalidation')
  console.log('PASS provider identity names, unified browser window, remote drag guard wiring')
 }
  const manager=new Downloads(home,home,{},()=>{})

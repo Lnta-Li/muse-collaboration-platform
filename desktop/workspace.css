@@ -70,16 +70,16 @@ h1{font-size:30px;margin:0;letter-spacing:-.6px}
 .guide .sizes{margin-left:auto}
 .guide .sizes button[data-size-option]{padding:0;width:36px}
 .guide .sizes button[aria-pressed=true] svg{color:var(--accent)}
-#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--card,350px),100%),1fr));gap:20px}
-#grid[data-size=large]{--card:440px;--ring:116px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(var(--card,350px),100%),1fr));gap:20px;--badge:31px}
+#grid[data-size=large]{--card:440px;--ring:94px;--badge:38px}
 #grid[data-size=large] article{padding:28px 26px 20px}
-#grid[data-size=large] .identity .avatar{width:66px;height:66px}
+#grid[data-size=large] .identity .avatar{width:88px;height:88px;font-size:34px}
 #grid[data-size=large] .metrics{margin-block:30px 26px}
 #grid[data-size=large] :is(.category,.metric small){font-size:14px}
-#grid[data-size=small]{--card:288px;--ring:70px;gap:16px}
+#grid[data-size=small]{--card:288px;--ring:67.5px;--badge:22px;gap:16px}
 #grid[data-size=small] article{padding:16px 13px 12px;border-radius:22px}
 #grid[data-size=small] .identity{gap:8px;padding-inline:0}
-#grid[data-size=small] .identity .avatar{width:38px;height:38px}
+#grid[data-size=small] .identity .avatar{width:51px;height:51px;font-size:20px}
 #grid[data-size=small] h2{font-size:16px}
 #grid[data-size=small] .idtext small{font-size:11px}
 #grid[data-size=small] .metrics{margin:18px -5px 15px}
@@ -97,9 +97,13 @@ article{
  box-shadow:inset 0 0 0 1px light-dark(#23344f0a,#ffffff0d),0 2px 4px #10234104,0 8px 24px #22345608;
 }
 .identity{gap:13px;padding-inline:4px}
-.identity .avatar{width:54px;height:54px;border-radius:50%;box-shadow:0 0 0 1px var(--border);font-size:21px}
-.idtext .nameLine{display:flex;gap:8px;align-items:center}
-.nameLine h2{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:19px;letter-spacing:-.3px}
+.identity .avatar{width:72px;height:72px;border-radius:50%;box-shadow:0 0 0 1px var(--border);font-size:28px}
+.avatarWrap{position:relative;flex:none;line-height:0}
+.siteBadge{position:absolute;width:var(--badge,31px);height:var(--badge,31px);left:calc(85.355% - var(--badge,31px)/2);top:calc(85.355% - var(--badge,31px)/2);border-radius:50%;background:#fff;border:1px solid var(--border);display:grid;place-items:center;overflow:hidden;box-shadow:0 1px 3px #101c3214}
+.siteBadge img{width:76%;height:76%;object-fit:contain;display:block}
+.siteBadge[data-type=muse] img{width:96%;height:96%}
+.idtext .nameLine{display:flex;gap:8px;align-items:center;min-width:0}
+.nameLine h2{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-size:19px;letter-spacing:-.3px;min-width:0}
 .primaryLabel{color:var(--accent);font-size:11px;font-weight:500;background:var(--tint);padding:1px 6px;border-radius:6px}
 .identity .online{color:var(--muted)}
 .identity .online:before{background:light-dark(#1ba67b,#50c9a1)}
@@ -115,7 +119,7 @@ small,.meta{color:var(--muted);font-size:12px}
 .online{color:var(--good)}.warning,.stale{color:var(--warn)}
 .metric{text-align:center;position:relative;min-width:0;container-type:inline-size}
 .metric.stale{color:var(--muted)}
-.track{position:relative;display:grid;place-items:center;width:min(78%,var(--ring,92px));aspect-ratio:1;margin:auto}
+.track{position:relative;display:grid;place-items:center;width:min(78%,var(--ring,74px));aspect-ratio:1;margin:auto}
 .track svg{position:absolute;width:100%;height:100%;transform:rotate(-90deg);fill:none;stroke-width:6.8;stroke:var(--track)}
 .track circle+circle{stroke-linecap:round}
 .track sup{font-size:.60em;vertical-align:baseline;margin-left:2px;font-weight:500;color:var(--muted)}

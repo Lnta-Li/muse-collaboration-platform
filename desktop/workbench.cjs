@@ -642,9 +642,20 @@ function providerAvatar(m){
 // 头像单一数据源:真实头像(Muse blob / ChatGPT·Gemini 用户头像)优先,
 // 未登录/未读到时 ChatGPT/Gemini 用网站图标占位,Muse 无头像返回 null
 // (界面显示名字首字)。卡片/标签页/浏览器主页/设置全部消费这里。
+// 真实头像版本标记单一判定:Gemini 旧 provider-v1 存的是账号按钮的
+// 装饰圆环(V1.7.48 修复选图),一律作废不显示、启动即重读;新照片存
+// provider-v2,确认默认头像存 provider-v2-none(6 小时内不重复补读)。
+// ChatGPT 头像逻辑不变,provider-v1 仍有效;Muse 为 muse-blob-v2。
+function hasRealAvatar(m){
+  if(!m||!m.avatar)return false
+  const kind=m.snapshot?.avatarKind
+  if(m.type==='gemini')return kind==='provider-v2'
+  if(m.type==='chatgpt')return kind==='provider-v1'||kind==='provider-v2'
+  return kind==='muse-blob-v2'
+}
 function memberAvatar(m){
   if(!m)return null
-  if(m.avatar&&(m.snapshot?.avatarKind==='muse-blob-v2'||m.snapshot?.avatarKind==='provider-v1'))return m.avatar
+  if(hasRealAvatar(m))return m.avatar
   if(m.type&&m.type!=='muse')return providerAvatar(m)
   return null
 }
@@ -711,7 +722,7 @@ function notify(id,state){
 function snapshot(m){
  const {video:v,...info}=m.snapshot
  const {seen,...publicVideo}=v||{}
- return {...info,type:m.type||'muse',displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:memberAvatar(m)}
+ return {...info,type:m.type||'muse',displayName:displayName(m),video:{...publicVideo,percent:remaining(v)},interval:interval(m),avatar:memberAvatar(m),avatarKind:hasRealAvatar(m)?m.snapshot.avatarKind:''}
 }
 function update(m,q,avatar){
  if(closing||m.hidden)return
@@ -720,23 +731,34 @@ function update(m,q,avatar){
  memberViews.memberStateChanged()
 }
 const providerRealName=m=>m.snapshot?.nameSource==='provider'&&cleanUserName(m.snapshot.name)
+// ChatGPT/Gemini 身份缺失统一判定:真实名字缺失,或真实头像缺失
+// (含 Gemini 旧圆环作废);已确认默认头像且 6 小时内查过的不算缺失。
+function providerIdentityMissing(m){
+  if(!providerRealName(m))return true
+  if(hasRealAvatar(m))return false
+  if(m.snapshot?.avatarKind==='provider-v2-none'
+    &&Date.now()-(m.snapshot.avatarCheckedAt||0)<6*HOUR)return false
+  return true
+}
 const runner=queue(async(id,job)=>{
  const m=members.get(id)
  if(!m||m.hidden||closing)return
  if(m.type&&m.type!=='muse'){
-   const needIdentity=!providerRealName(m)||!m.avatar||m.snapshot.state==='需登录'
+   const needIdentity=providerIdentityMissing(m)||m.snapshot.state==='需登录'
      ||Date.now()-(m.snapshot.nameAt||0)>=6*HOUR
    const data=await readProvider(m.partition,m.type,test?pathToFileURL(path.join(__dirname,'provider-test-'+m.type+'.html')).href:null,{needIdentity}).catch(()=>({state:'刷新失败'}))
    if(closing||m.hidden)return
    const now=Date.now(),old=m.snapshot
-   const {name,email,avatar,...fields}=data
+   const {name,email,avatar,avatarNone,...fields}=data
    const changed=!!(old.email&&email&&old.email.toLowerCase()!==email.toLowerCase())
    const q={...(changed?{}:old),...fields}
    if(changed){delete q.name;delete q.nameSource;delete q.avatarKind}
    const cleanName=cleanUserName(name)
    if(cleanName){q.name=cleanName;q.nameSource='provider';q.nameAt=now}
    if(email)q.email=email
-   if(avatar)q.avatarKind='provider-v1'
+   if(avatar)q.avatarKind=m.type==='gemini'?'provider-v2':'provider-v1'
+   // Gemini 确认默认头像:不存图,清掉旧图(含作废圆环),记检查时间。
+   if(avatarNone&&m.type==='gemini'){q.avatarKind='provider-v2-none';q.avatarCheckedAt=now}
    // 已登出:清掉旧账号用户名/邮箱/头像,回到编号名+网站图标占位。
    if(fields.state==='需登录'){delete q.name;delete q.nameSource;delete q.email;delete q.avatarKind}
    if(data.at){
@@ -745,7 +767,7 @@ const runner=queue(async(id,job)=>{
      if(data.fiveHour==null&&old.fiveHour!=null){q.fiveHour=old.fiveHour;q.fiveReset=old.fiveReset;q.fiveResetAt=old.fiveResetAt;q.fiveHourAt=old.fiveHourAt||old.at}
      if(data.week==null&&old.week!=null){q.week=old.week;q.reset=old.reset;q.weekResetAt=old.weekResetAt;q.weekAt=old.weekAt||old.at}
    }else if(job.quota){q.checked=now;q.failures=(old.failures||0)+1}
-   update(m,q,fields.state==='需登录'?null:avatar||(!changed?m.avatar:null))
+   update(m,q,fields.state==='需登录'||avatarNone?null:avatar||(!changed&&hasRealAvatar(m)?m.avatar:null))
    // 身份变化同步到已打开的浏览器窗口(标签圆形头像/主页/标题)。
    for(const entry of browserWindows.values()){sendTabs(entry);sendActive(entry)}
    return
@@ -800,7 +822,7 @@ function request(m,reason){
  // Muse 名字缺失/旧账号名残留:启动即强制重读,不等手动刷新或小时周期。
  if((!m.type||m.type==='muse')&&!museNameOf(m.snapshot)&&m.snapshot.state!=='需登录'&&!runner.ids().includes(m.id)){job.identity=true;job.manual=true}
  // ChatGPT/Gemini 真实用户名/头像缺失:启动/定时即补读,不等额度到期。
- if(m.type&&m.type!=='muse'&&m.snapshot.state!=='需登录'&&(!providerRealName(m)||!m.avatar)&&!runner.ids().includes(m.id))job.identity=true
+ if(m.type&&m.type!=='muse'&&m.snapshot.state!=='需登录'&&providerIdentityMissing(m)&&!runner.ids().includes(m.id))job.identity=true
  runner.push(m.id,{...job,login:reason==='login'})
 }
 function schedule(){
@@ -822,7 +844,7 @@ function attach(m,wc){
    try{
     if(new URL(u).origin!==new URL(providerOf(m.type).home).origin)return
    }catch{return}
-   if(m.snapshot.state!=='需登录'&&providerRealName(m)&&m.avatar)return
+   if(m.snapshot.state!=='需登录'&&!providerIdentityMissing(m))return
    if(Date.now()-(m._identityReqAt||0)<120000)return
    m._identityReqAt=Date.now()
    if(!test&&!runner.ids().includes(m.id))request(m,'login')

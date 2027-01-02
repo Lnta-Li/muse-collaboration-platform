@@ -1,9 +1,10 @@
 'use strict'
 // 账号类型单一数据源:主页、允许导航的域名、显示名、图标。
 // ChatGPT/Gemini 与 Muse 一样有真实用户头像和用户名:登录后由 reader
-// 读取并存入 snapshot(name/nameSource=provider、avatarKind=provider-v1),
+// 读取并存入 snapshot(name/nameSource=provider、avatarKind=ChatGPT provider-v1/Gemini provider-v2),
 // 显示名/头像全应用只消费 workbench 的 displayName/memberAvatar 两个
-// 单一数据源;未登录/未读到时名称按类型编号占位、头像用网站图标。
+// 单一数据源;未登录/未读到时名称按类型编号占位、头像用网站图标
+// (协作中心卡片显示名字首字+右下角网站 Logo 角标)。
 // 额度均为 5 小时 + 周两个窗口,无视频额度。
 const PROVIDERS={
   muse:{label:'Muse',home:'https://muse.ai/',icon:null,

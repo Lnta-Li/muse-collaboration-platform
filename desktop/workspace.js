@@ -112,9 +112,16 @@ function status(id){
  if(s.state)return [s.state==='已登录'?'已过时':s.state,'warning']
  return ['待检查','']
 }
-function avatar(container,id){
+// 协作中心卡片右下角网站 Logo 角标:按账号 type 单一数据源,三类共用
+// 一套渲染;成员标签页不加角标。资产随发行包 assets/ 一起打包。
+const SITE_BADGE={muse:'assets/icon-white.png',chatgpt:'assets/chatgpt.png',gemini:'assets/gemini.png'}
+function avatar(container,id,card=false){
  const s=q(id)
- if(s.avatar&&s.avatar.startsWith('data:image/png;base64,')){
+ // 卡片只显示真实头像;无真实头像(ChatGPT/Gemini 网站图标占位、
+ // Gemini 默认头像不存)时显示名字首字,网站由角标 Logo 标明。
+ const realKind=s.avatarKind==='muse-blob-v2'||s.avatarKind==='provider-v2'
+   ||(s.type==='chatgpt'&&s.avatarKind==='provider-v1')
+ if(s.avatar&&s.avatar.startsWith('data:image/png;base64,')&&(!card||realKind)){
    if(container.firstElementChild?.src!==s.avatar){
      const img=new Image();img.alt='';img.src=s.avatar;container.replaceChildren(img)
    }
@@ -251,7 +258,10 @@ function resetLabel(text,at){
 function buildCard(id){
  const art=node(grid,'article'),head=node(art,'div','','identity')
  art.oncontextmenu=e=>{e.preventDefault();call('memberMenu',{id}).catch(()=>{})}
- const pic=node(head,'div','','avatar'),text=node(head,'div','','idtext')
+ const picWrap=node(head,'div','','avatarWrap'),pic=node(picWrap,'div','','avatar')
+ const siteBadge=node(picWrap,'span','','siteBadge'),siteBadgeImg=node(siteBadge,'img')
+ siteBadgeImg.alt='';siteBadge.setAttribute('aria-hidden','true')
+ const text=node(head,'div','','idtext')
  const line=node(text,'div','','nameLine'),title=node(line,'h2')
  if(member(id).main)node(line,'span','主账号','primaryLabel')
  const subtitle=node(text,'small'),badge=node(head,'span','','badge')
@@ -268,7 +278,10 @@ function buildCard(id){
  return {art,paint(){
    const s=q(id),v=s.video||{},now=Date.now()
    const [label,color]=status(id)
-   avatar(pic,id);title.textContent=title.title=name(id)
+   avatar(pic,id,true);title.textContent=title.title=name(id)
+   const badgeSrc=SITE_BADGE[s.type]||SITE_BADGE.muse
+   siteBadge.dataset.type=s.type||'muse'
+   if(siteBadgeImg.getAttribute('src')!==badgeSrc)siteBadgeImg.src=badgeSrc
    subtitle.textContent=subtitle.title=s.type==='chatgpt'?(s.email||'ChatGPT 账号'):s.type==='gemini'?(s.email||'Gemini 账号'):(s.email||(s.name?'已登录账号':'登录后同步Muse名字'))+(s.avatarFailures?' · 头像待重试':'')
    badge.textContent=unread.get(id)?'新消息':label
    badge.className='badge '+(unread.get(id)?'new':color)

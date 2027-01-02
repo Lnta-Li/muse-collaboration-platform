@@ -25,7 +25,8 @@ async function main(){
     name:a.querySelector('h2')?.textContent,
     metrics:[...a.querySelectorAll('.metric .category span')].map(e=>e.textContent),
     values:[...a.querySelectorAll('.metric b span')].map(e=>e.textContent),
-    avatarImg:!!a.querySelector('.avatar img'),
+    avatarImg:!!a.querySelector('.identity .avatar img'),
+    badgeImg:a.querySelector('.siteBadge img')?.getAttribute('src'),
     subtitle:a.querySelector('.idtext small')?.textContent
   })))
   console.log('CARDS',JSON.stringify(info))
@@ -35,7 +36,8 @@ async function main(){
   assert.deepEqual(gem.map(c=>c.name),['Gemini01'],'gemini numbering')
   for(const c of [...gpt,...gem]){
     assert.deepEqual(c.metrics,['5小时','本周'],'two rings only: '+c.name)
-    assert.equal(c.avatarImg,true,'favicon avatar: '+c.name)
+    assert.equal(c.avatarImg,false,'placeholder card shows initial, not site icon: '+c.name)
+    assert.equal(c.badgeImg,c.name.startsWith('ChatGPT')?'assets/chatgpt.png':'assets/gemini.png','site badge: '+c.name)
   }
   // 额度夹具:刷新后双环有读数(ChatGPT 76/50 剩余,Gemini 88/66 剩余)
   await p.locator('#reload').click();await sleep(4000)
